@@ -2537,6 +2537,45 @@ contours); `xi` is the log geometric ratio ξ = ½·log(|Ue4|²/|Uμ4|²)
 | 1 | `sinsq2thmue` | log10 | 0 – ~1 | 10⁻⁸ |
 | 2 | `xi` | **linear** | −10 – 10 | 0 |
 
+### `SBL_3+1_nueeff` — effective BNB νe amplitude vs Δm²
+
+Full 3+1 physics (rules **0–3**, as in `SBL_3+1_angles`), re-parameterized
+around the effective amplitude of a BNB νe sample. With S = sin²(Δm²₄₁L/4E):
+
+  N_obs(νe) = N_beam(νe)·P_ee + N_beam(νμ)·P_μe
+  ⇒ [N_obs(νe) − N_beam(νe)] / N_beam(νe) = (A·sin²2θμe − sin²2θee)·S,
+
+where A = N_beam(νμ)/N_beam(νe) ≈ 200 for the BNB. The bracket is the effective
+amplitude,
+
+  x = A·sin²2θμe − sin²2θee.
+
+x > 0 is a net νe excess and x < 0 a net deficit. The scan axis is `asinh_nueeff` = asinh(x/L), a
+smooth symlog (linear for |x| ≪ L, logarithmic beyond), so a plain linear ROOT
+axis (`--linx`) shows both signs and many decades. f14 is the complementary parameter to
+minimize/profile over, ranging from 0 to 1: at fixed x it places sin²2θee log-uniformly
+between its smallest allowed value (f14 = 0) and 1 (f14 = 1), with
+sin²2θμe = (x + sin²2θee)/A. Every point of the 3+1 triangle 0 ≤ sin²2θμe ≤ sin²2θee ≤ 1
+is reached exactly once (down to sin²2θee = 10⁻¹²).
+
+The defaults (asinh_nueeff = asinh(−10⁻¹²/L), f14 = 0) give sin²2θee = 10⁻¹²,
+sin²2θμe = 0: no oscillation. x = 0 itself is not the null: it is the line where νe
+appearance and disappearance cancel in the BNB νe sample, sin²2θμe = sin²2θee/A, so it
+carries νμ disappearance. That comes from the physics, not from the parameterization.
+
+`<model>` options: `amp_ratio` = A (default 200) and `amp_linthresh` = L (default 1);
+the `asinh_nueeff` bounds follow them.
+
+| # | name | fit space | bounds | default |
+|---|---|---|---|---|
+| 0 | `dmsq` [eV²] | log10 | 10⁻² – 10² | 10⁻² |
+| 1 | `asinh_nueeff` | **linear** | asinh(−1/L) – asinh((A−1)/L) | asinh(−10⁻¹²/L) |
+| 2 | `f14` | **linear** | 0 – 1 | 0 |
+
+```bash
+PROfit -x cfg.xml -t tag surface --xvar asinh_nueeff --yvar dmsq --linx --xlims -0.88 5.99
+```
+
 ### NC-disappearance models (September 2026)
 
 NC samples measure the **total active-neutrino rate**: oscillation to ντ still
