@@ -2339,6 +2339,17 @@ namespace PROfit {
         }
     }
 
+    std::vector<std::string> PROsyst::CovarianceNames() const{
+        std::vector<std::pair<size_t, std::string>> found;
+        for(const auto &[name, entry]: syst_map)
+            if(entry.second == SystType::Covariance && entry.first < covmat.size())
+                found.emplace_back(entry.first, name);
+        std::sort(found.begin(), found.end());
+        std::vector<std::string> names;
+        for(const auto &f: found) names.push_back(f.second);
+        return names;
+    }
+
     Eigen::MatrixXf PROsyst::GrabCorrMatrix(const std::string& sys) const{
         if(syst_map.find(sys) != syst_map.end())
             return corrmat.at(syst_map.at(sys).first);	

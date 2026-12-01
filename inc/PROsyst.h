@@ -253,6 +253,11 @@ namespace PROfit {
             /** @brief Return the number of covariance-matrix systematics in this PROsyst. */
             size_t GetNCovar() const { return n_covar; }
 
+            /** @brief Names of every covariance-type systematic, the mcstat covariance included
+             *  (it is not in covar_names), in the order they are summed into fractional_covariance.
+             *  Each name is valid for GrabMatrix(). */
+            std::vector<std::string> CovarianceNames() const;
+
             /** @brief True when built in shape-only mode (per-channel shape projection applied). */
             bool ShapeOnly() const { return shape_only; }
 
