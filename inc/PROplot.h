@@ -488,12 +488,9 @@ namespace PROfit{
      * sigma, with the posterior/pre-fit width ratio as the bar height (bins outside the fit
      * — inactive, or zero statistical variance, i.e. zero data under neyman — are hatched).
      * Last come the per-systematic pages, the total covariance split back into its named
-     * sources (PROsyst::CovarianceNames, mcstat included): the pull of each source's leading
-     * eigenmode with its posterior width (the pull it would get as a floated knob when the
-     * source is one mode, i.e. at least 90% of its variance; otherwise the share that mode
-     * carries is printed at the bar, and below 50% (e.g. mcstat) the source is left off these
-     * pages; positive raises the summed prediction), and each source's share
-     * u^T W Sigma_i W u of the covariance pull chi^2 against its expectation tr(Sigma_i W).
+     * sources (PROsyst::CovarianceNames, mcstat included). The pull of each source's leading
+     * eigenmode with its posterior width, and each source's share u^T W Sigma_i W u of 
+     * the covariance pull chi^2 against its expectation tr(Sigma_i W).
      * Everything is evaluated analytically at the best fit, matching PROerrorbar::center_shift.
      * C is the fit metric's statistical variance (conditioningStatVariances), or its full
      * matrix for overlapping analyses (conditioningStatCovariance).

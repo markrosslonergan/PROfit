@@ -4300,7 +4300,7 @@ int plotPriorFractionalSystematicChannelRatios(const PROconfig &config, const PR
                     }
                     std::tie(y_min, y_max) = y_bounds(minVal, maxVal);
                 } else {
-                    // Log axis: a many-mode systematic (mcstat) can hold most of the chi^2 and
+                    // Log axis: a many-mode systematic can hold most of the chi^2 and
                     // would flatten every other bar on a linear one. Four decades below the
                     // largest value; smaller shares fall off the bottom.
                     double top = 0;
