@@ -959,6 +959,9 @@ int PROconfig::LoadFromXML(const std::string &filename){
 
             const char* inpot = pMC->Attribute("pot");
             if(inpot==NULL){
+                log<LOG_WARNING>(L"%1% || WARNING: <MCFile filename=\"%2%\"> has no pot= attribute, so pot=1 is assumed and every event "
+                                 L"is weighted by the full detector POT (weights ~1e20). Set pot= to the file's generated exposure "
+                                 L"(for a data file, pot=\"-1\" leaves it unscaled).") % __func__ % file;
                 m_mcgen_pot.push_back(1.0);
             }else{
                 m_mcgen_pot.push_back(strtod(inpot,&end) );

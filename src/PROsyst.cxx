@@ -263,12 +263,13 @@ namespace PROfit {
                 // samples at P=1.
                 if(model) nominal = FillSpectra(config, prop, PROsyst(), *model, model->default_val, true, b).Spec();
                 if(nominal.size() != nb) {
-                    nominal = Eigen::VectorXf::Zero(nb);
+                    PROspecAccumulator sums(nb, /*with_errors=*/false);
                     if(b < (int)prop.variable_bin_indices.size())
                         for(size_t ev = 0; ev < prop.NEvent(); ++ev) {
                             const int bin = prop.variable_bin_indices[b][ev];
-                            if(bin >= 0 && bin < nb) nominal(bin) += prop.added_weights[ev];
+                            if(bin >= 0 && bin < nb) sums.Fill(bin, prop.added_weights[ev]);
                         }
+                    nominal = sums.sumw.cast<float>();
                 }
                 shape_nominal[b] = nominal;
             }
@@ -2256,77 +2257,82 @@ namespace PROfit {
     PROspec PROsyst::GetSplineShiftedSpectrum(const PROconfig& config, const PROpeller& prop, std::string name, float shift) const {
         int nbins = config.m_num_variable_bins_total[other_index];
         int binning = spline_binnings[syst_map.at(name).first];
-        PROspec ret(nbins);
+        PROspecAccumulator ret(nbins);
         for(size_t i = 0; i < prop.NEvent(); ++i) {
             const int spline_bin = prop.VariableBinIndex(binning, i);
             const int reco_bin = prop.VariableBinIndex(other_index, i);
-            ret.Fill(reco_bin, GetSplineShift(name, shift, spline_bin) * prop.added_weights[i]);
+            if(reco_bin < 0) continue;
+            ret.Fill(reco_bin, (spline_bin < 0 ? 1.0f : GetSplineShift(name, shift, spline_bin)) * prop.added_weights[i]);
         }
-        return ret;
+        return ret.ToPROspec();
     }
 
     PROspec PROsyst::GetSplineShiftedSpectrum(const PROconfig& config, const PROpeller& prop, int syst_num, float shift) const {
         int nbins = config.m_num_variable_bins_total[other_index];
         int binning = spline_binnings[syst_num];
-        PROspec ret(nbins);
+        PROspecAccumulator ret(nbins);
         for(size_t i = 0; i < prop.NEvent(); ++i) {
             const int spline_bin = prop.VariableBinIndex(binning, i);
             const int reco_bin = prop.VariableBinIndex(other_index, i);
-            ret.Fill(reco_bin, GetSplineShift(syst_num, shift, spline_bin) * prop.added_weights[i]);
+            if(reco_bin < 0) continue;
+            ret.Fill(reco_bin, (spline_bin < 0 ? 1.0f : GetSplineShift(syst_num, shift, spline_bin)) * prop.added_weights[i]);
         }
-        return ret;
+        return ret.ToPROspec();
     }
 
     PROspec PROsyst::GetSplineShiftedSpectrum(const PROconfig& config, const PROpeller& prop, std::vector<std::string> names, std::vector<float> shifts) const {
         assert(names.size() == shifts.size());
         int nbins = config.m_num_variable_bins_total[other_index];
-        PROspec ret(nbins);
+        PROspecAccumulator ret(nbins);
         for(size_t i = 0; i < prop.NEvent(); ++i) {
             const int reco_bin = prop.VariableBinIndex(other_index, i);
+            if(reco_bin < 0) continue;
             float weight = 1;
             for(size_t j = 0; j < names.size(); ++j) {
                 int binning = spline_binnings[syst_map.at(names[j]).first];
                 const int spline_bin = prop.VariableBinIndex(binning, i);
-                weight *= GetSplineShift(names[j], shifts[j], spline_bin);
+                if(spline_bin >= 0) weight *= GetSplineShift(names[j], shifts[j], spline_bin);
             }
             ret.Fill(reco_bin, weight * prop.added_weights[i]);
         }
-        return ret;
+        return ret.ToPROspec();
     }
 
     PROspec PROsyst::GetSplineShiftedSpectrum(const PROconfig& config, const PROpeller& prop, std::vector<int> syst_nums, std::vector<float> shifts) const {
         assert(syst_nums.size() == shifts.size());
         int nbins = config.m_num_variable_bins_total[other_index];
-        PROspec ret(nbins);
+        PROspecAccumulator ret(nbins);
         for(size_t i = 0; i < prop.NEvent(); ++i) {
             const int reco_bin = prop.VariableBinIndex(other_index, i);
+            if(reco_bin < 0) continue;
             float weight = 1;
             for(size_t j = 0; j < syst_nums.size(); ++j) {
                 int binning = spline_binnings[syst_nums[j]];
                 const int spline_bin = prop.VariableBinIndex(binning, i);
-                weight *= GetSplineShift(syst_nums[j], shifts[j], spline_bin);
+                if(spline_bin >= 0) weight *= GetSplineShift(syst_nums[j], shifts[j], spline_bin);
             }
             ret.Fill(reco_bin, weight * prop.added_weights[i]);
         }
-        return ret;
+        return ret.ToPROspec();
     }
 
     PROspec PROsyst::GetSplineShiftedSpectrum(const PROconfig& config, const PROpeller& prop, std::vector<float> shifts) const {
         assert(shifts.size() == splines.size());
         int nbins = config.m_num_variable_bins_total[other_index];
-        PROspec ret(nbins);
+        PROspecAccumulator ret(nbins);
         const Eigen::Map<const Eigen::VectorXf> shift_vec(shifts.data(), shifts.size());
         for(size_t i = 0; i < prop.NEvent(); ++i) {
             const int reco_bin = prop.VariableBinIndex(other_index, i);
+            if(reco_bin < 0) continue;
             float weight = 1;
             for(size_t j = 0; j < shifts.size(); ++j) {
                 int binning = spline_binnings[j];
                 const int spline_bin = prop.VariableBinIndex(binning, i);
-                weight *= GetSplineFactor(j, shift_vec, spline_bin);
+                if(spline_bin >= 0) weight *= GetSplineFactor(j, shift_vec, spline_bin);
             }
             ret.Fill(reco_bin, weight * prop.added_weights[i]);
         }
-        return ret;
+        return ret.ToPROspec();
     }
 
     Eigen::MatrixXf PROsyst::GrabMatrix(const std::string& sys) const{

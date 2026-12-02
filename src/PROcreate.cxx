@@ -161,6 +161,7 @@ namespace PROfit {
     void SystStruct::CleanSpecs(){
         if(p_cv)  p_cv.reset();
         p_multi_spec.clear();
+        fill_sums.reset();
         return;
     }
 
@@ -184,23 +185,34 @@ namespace PROfit {
         return *(p_multi_spec.at(universe));
     }
 
+    void SystStruct::StartFill(){
+        fill_sums = std::make_shared<FillSums>(p_cv->GetNbins(), (int)p_multi_spec.size());
+    }
+
     void SystStruct::FillCV(int global_bin, float event_weight){
-        p_cv->Fill(global_bin, event_weight);
-        return;
+        fill_sums->cv.Fill(global_bin, event_weight);
     }
 
     void SystStruct::FillUniverse(int universe, int global_bin, float event_weight){
-        
-        /*
-        if (event_weight < 0) {
-            log<LOG_ERROR>(L"%1% || Event weight is negative with value %2% for systematic %3%") % __func__ % event_weight % systname.c_str();
-            log<LOG_ERROR>(L"Terminating.");
-            exit(EXIT_FAILURE);
-        }
-        */
-        
-        p_multi_spec.at(universe)->QuickFill(global_bin, event_weight);
-        return;
+        if(universe < 0 || universe >= fill_sums->universes.cols())
+            throw std::out_of_range("SystStruct::FillUniverse: universe " + std::to_string(universe) + " of " + systname);
+        fill_sums->universes(global_bin, universe) += event_weight;
+    }
+
+    void SystStruct::AddFillSums(const SystStruct &other){
+        if(!fill_sums || !other.fill_sums) return;
+        fill_sums->cv.Add(other.fill_sums->cv);
+        fill_sums->universes += other.fill_sums->universes;
+    }
+
+    void SystStruct::FinishFill(){
+        if(!fill_sums) return;
+        p_cv = std::make_shared<PROspec>(fill_sums->cv.ToPROspec());
+        const Eigen::Index nbins = fill_sums->universes.rows();
+        for(size_t u = 0; u < p_multi_spec.size(); ++u)
+            p_multi_spec[u] = std::make_shared<PROspec>(Eigen::VectorXf(fill_sums->universes.col(u).cast<float>()),
+                                                        Eigen::VectorXf::Zero(nbins));
+        fill_sums.reset();
     }
 
     void SystStruct::SanityCheck() const{
@@ -228,8 +240,8 @@ namespace PROfit {
 
 
     namespace {
-        /// A later MCFile's events and systematic spectra, read on its own thread. Its MC-stat
-        /// and hist-storage sums are not kept: they are re-added from its events at the merge.
+        /// A later MCFile's events and systematic fill sums, read on its own thread. MC-stat and
+        /// hist-storage sums are computed from all stored events once every file is merged.
         /// Overlap payloads index this file's own events until the merge offsets them.
         struct FileAccumulator {
             PROpeller prop;
@@ -250,29 +262,17 @@ namespace PROfit {
                 acc->prop.variable_values.emplace_back();
                 acc->prop.variable_bin_indices.emplace_back();
             }
-            acc->syst = syst_vector;   // copies share the spectra: give each its own, zeroed
+            // The copies share the float spectra, which nobody writes until FinishFill; each
+            // gets its own fill sums.
+            acc->syst = syst_vector;
             for(auto &sv : acc->syst)
-                for(auto &st : sv) {
-                    if(st.p_cv) st.p_cv = std::make_shared<PROspec>(st.p_cv->GetNbins());
-                    for(auto &u : st.p_multi_spec) if(u) u = std::make_shared<PROspec>(u->GetNbins());
-                }
+                for(auto &st : sv)
+                    if(st.fill_sums) st.StartFill();
             return acc;
         }
 
-        /// Contents add; errors add in quadrature, taken as they are where the other side is 0.
-        void AddSpectrum(PROspec &dst, const PROspec &src) {
-            dst.Spec() += src.Spec();
-            Eigen::VectorXf &e = dst.Error();
-            const Eigen::VectorXf &f = src.Error();
-            for(Eigen::Index b = 0; b < e.size(); ++b) {
-                if(f(b) == 0.0f) continue;
-                e(b) = e(b) == 0.0f ? f(b) : std::sqrt(e(b) * e(b) + f(b) * f(b));
-            }
-        }
-
-        /// Append a later file's events to dst and add its spectra (called in file order). The
-        /// MC-stat and hist-storage sums are re-added event by event, exactly as a serial read.
-        void MergeFileAccumulator(const PROconfig &inconfig, PROpeller &dst, std::vector<std::vector<SystStruct>> &dst_syst, FileAccumulator &src, OverlapRecords &dst_overlap) {
+        /// Append a later file's events to dst and add its fill sums (called in file order).
+        void MergeFileAccumulator(PROpeller &dst, std::vector<std::vector<SystStruct>> &dst_syst, FileAccumulator &src, OverlapRecords &dst_overlap) {
             PROpeller &sp = src.prop;
             const size_t first_event = dst.NEvent();
             AppendOverlapRecords(dst_overlap, src.overlap, (uint32_t)first_event);
@@ -288,26 +288,35 @@ namespace PROfit {
                 dst.has_matching_vars = true;
                 for(size_t iv = 0; iv < sp.matching_var_values.size(); ++iv) append(dst.matching_var_values[iv], sp.matching_var_values[iv]);
             }
-            for(size_t ev = first_event; ev < dst.NEvent(); ++ev) {
-                const float mc_weight = dst.added_weights[ev];
-                for(size_t io = 0; io < inconfig.m_num_variables; ++io) {
-                    const int bi = dst.variable_bin_indices[io][ev];
-                    if(bi < 0) continue;
-                    dst.variable_mc_stat_err[io](bi) += mc_weight * mc_weight;
-                    for(size_t jo = io + 1; jo < inconfig.m_num_variables; ++jo) {
-                        const int bj = dst.variable_bin_indices[jo][ev];
-                        if(bj < 0 || !dst.variable_hist_storage.has(io,jo)) continue;
-                        dst.variable_hist_storage.set(io,jo)(bi, bj) += mc_weight;
-                    }
-                }
-            }
             for(size_t iv = 0; iv < dst_syst.size(); ++iv)
-                for(size_t is = 0; is < dst_syst[iv].size(); ++is) {
-                    SystStruct &d = dst_syst[iv][is];
-                    const SystStruct &f = src.syst[iv][is];
-                    if(d.p_cv && f.p_cv) AddSpectrum(*d.p_cv, *f.p_cv);
-                    for(size_t u = 0; u < d.p_multi_spec.size() && u < f.p_multi_spec.size(); ++u)
-                        if(d.p_multi_spec[u] && f.p_multi_spec[u]) AddSpectrum(*d.p_multi_spec[u], *f.p_multi_spec[u]);
+                for(size_t is = 0; is < dst_syst[iv].size(); ++is)
+                    dst_syst[iv][is].AddFillSums(src.syst[iv][is]);
+        }
+
+        /// MC-stat and pre-binned hist storage from all stored events, summed in double. The
+        /// MC-stat entry becomes sqrt of the Kish effective count, sqrt(N_eff) = Σw/sqrt(Σw²);
+        /// PROsyst's square().inverse() then gives the exact fractional MC-stat variance
+        /// Σw²/(Σw)² for arbitrary event weights (1/N when all weights in a bin are equal).
+        void FillEventSums(const PROconfig &inconfig, PROpeller &prop) {
+            for(size_t i = 0; i < inconfig.m_num_variables; ++i) {
+                PROspecAccumulator sums(prop.variable_mc_stat_err[i].size());
+                for(size_t ev = 0; ev < prop.NEvent(); ++ev) {
+                    const int bin = prop.variable_bin_indices[i][ev];
+                    if(bin >= 0) sums.Fill(bin, prop.added_weights[ev]);
+                }
+                prop.variable_mc_stat_err[i] = (sums.sumw2.array() > 0).select(sums.sumw.array() / sums.sumw2.array().sqrt(), 0.0).cast<float>().matrix();
+            }
+            // One pair at a time keeps a single double matrix alive.
+            for(size_t i = 0; i < inconfig.m_num_variables; ++i)
+                for(size_t j = i + 1; j < inconfig.m_num_variables; ++j) {
+                    if(!prop.variable_hist_storage.has(i,j)) continue;
+                    Eigen::MatrixXf &h = prop.variable_hist_storage.set(i,j);
+                    Eigen::MatrixXd sum = Eigen::MatrixXd::Zero(h.rows(), h.cols());
+                    for(size_t ev = 0; ev < prop.NEvent(); ++ev) {
+                        const int bi = prop.variable_bin_indices[i][ev], bj = prop.variable_bin_indices[j][ev];
+                        if(bi >= 0 && bj >= 0) sum(bi, bj) += prop.added_weights[ev];
+                    }
+                    h = sum.cast<float>();
                 }
         }
     }
@@ -923,6 +932,7 @@ namespace PROfit {
                 //Get these binnings right
                 s.CreateSpecs( (s.mode == "covariance" ) ? inconfig.m_num_variable_bins_total[i] : inconfig.m_num_variable_bins_total[s.binning]);
                 // use the binnign from the variable if covariance, otherise use the binning fdefined for the spline
+                s.StartFill();
             }
         }
 
@@ -1328,7 +1338,7 @@ namespace PROfit {
                     AppendOverlapRecords(overlap_records, file0_overlap, 0);
                     continue;
                 }
-                MergeFileAccumulator(inconfig, inprop, syst_vector, *finished[next_merge], overlap_records);
+                MergeFileAccumulator(inprop, syst_vector, *finished[next_merge], overlap_records);
                 finished[next_merge].reset();
             }
         };
@@ -1341,21 +1351,9 @@ namespace PROfit {
         inprop.SetBlockLayout(inconfig);
         if(record_overlap)
             *overlap_out = BuildOverlapMC(overlap_records, inprop.NEvent(), inconfig.hash);
-        // Convert the accumulated per-bin sum of squared weights into the sqrt of the
-        // Kish effective count, sqrt(N_eff) = Sum(w)/sqrt(Sum(w^2)), using the CV Sum(w)
-        // of the stored events (summed in fill order, so identical to the hist diagonal
-        // this used to read). PROsyst's square().inverse() then gives the
-        // exact fractional MC-stat variance Sum(w^2)/Sum(w)^2 for arbitrary event weights
-        // (reduces to 1/N when all weights in a bin are equal).
-        for(size_t i = 0; i < inconfig.m_num_variables; ++i) {
-            Eigen::ArrayXf sumw = Eigen::ArrayXf::Zero(inprop.variable_mc_stat_err[i].size());
-            for(size_t ev = 0; ev < inprop.NEvent(); ++ev) {
-                const int bin = inprop.variable_bin_indices[i][ev];
-                if(bin >= 0) sumw(bin) += inprop.added_weights[ev];
-            }
-            Eigen::ArrayXf sumw2 = inprop.variable_mc_stat_err[i].array();
-            inprop.variable_mc_stat_err[i] = (sumw2 > 0).select(sumw / sumw2.sqrt(), 0.0f).matrix();
-        }
+        FillEventSums(inconfig, inprop);
+        for(auto &sv : syst_vector)
+            for(auto &s : sv) s.FinishFill();
 
 
         time_t time_took = time(nullptr) - start_time;
@@ -1471,9 +1469,9 @@ namespace PROfit {
         } // end fid
 
         time_t start_time = time(nullptr);
-        std::vector<PROdata> data;
+        std::vector<PROspecAccumulator> data_sums;
         for(size_t io = 0; io < inconfig.m_num_variables; ++io)
-            data.emplace_back(inconfig.m_num_variable_bins_total[io]);
+            data_sums.emplace_back(inconfig.m_num_variable_bins_total[io], /*with_errors=*/false);
 
         // Statistical overlap (PROoverlap.h): a record per filled entry of a flagged file,
         // with that entry's bin in every variable.
@@ -1584,7 +1582,7 @@ namespace PROfit {
 
                     for(size_t io = 0; io < inconfig.m_num_variables; ++io)
                         if(var_bin_indices[io] >= 0)
-                            data[io].Fill(var_bin_indices[io], additional_weight);//from io+1
+                            data_sums[io].Fill(var_bin_indices[io], additional_weight);
 
                     if(overlap_file) {
                         if(std::fabs(additional_weight - 1.0f) > 1e-4f) {
@@ -1614,11 +1612,13 @@ namespace PROfit {
         }
 
         // "Data" from these files is often weighted MC (POT-scaled fake data):
-        // its statistical error is Poisson sqrt(N) of the bin content, not the
-        // sqrt(sum w^2) accumulated by Fill. Identical for unit-weight data.
-        for(auto &d : data) {
-            Eigen::VectorXf poisson_err = d.Spec().array().max(0.0f).sqrt();
-            d = PROdata(d.Spec(), poisson_err);
+        // its statistical error is Poisson sqrt(N) of the bin content, not
+        // sqrt(sum w^2). Identical for unit-weight data.
+        std::vector<PROdata> data;
+        for(const auto &sums : data_sums) {
+            const Eigen::VectorXf content = sums.sumw.cast<float>();
+            const Eigen::VectorXf poisson_err = content.array().max(0.0f).sqrt();
+            data.emplace_back(content, poisson_err);
         }
 
         if(record_overlap) {
@@ -1743,19 +1743,8 @@ namespace PROfit {
             inprop.variable_values[i_var].push_back(vars[i_var].first());
         }
 
-        // A later file's accumulator keeps no sums (empty MC-stat): MergeFileAccumulator re-adds
-        // them from the stored events in file order.
-        for(size_t io = 0; io < inconfig.m_num_variables && !inprop.variable_mc_stat_err.empty(); ++io) {
-            if(var_bin_indices[io] >= 0) {
-                inprop.variable_mc_stat_err[io](var_bin_indices[io]) += mc_weight * mc_weight;
-                for(size_t jo = io + 1; jo < inconfig.m_num_variables; ++jo) {
-
-                    if(var_bin_indices[jo]<0 || !inprop.variable_hist_storage.has(io,jo))continue;
-                    inprop.variable_hist_storage.set(io,jo)(var_bin_indices[io], var_bin_indices[jo]) += mc_weight;
-                }
-            }
-
-        }
+        // MC-stat and hist-storage sums are taken from the stored events once all files are read
+        // (FillEventSums).
 
         if(!run_syst) return;
 
