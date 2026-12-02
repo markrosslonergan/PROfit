@@ -200,7 +200,9 @@ void PROmodel::build_hists_and_combined(const PROpeller &prop, bool filter_by_mo
         throw std::runtime_error("H_combined column count exceeds sparse StorageIndex range");
     }
 
-    std::vector<Eigen::Triplet<float>> trips;
+    // Summed in double (setFromTriplets adds duplicates in the triplets' scalar type), then
+    // rounded to float once: see PROspecAccumulator.
+    std::vector<Eigen::Triplet<double, HMatrix::StorageIndex>> trips;
     trips.reserve(prop.NEvent());
     for(size_t v = 0; v < nvar; ++v) {
         if(!prop.IsBinnedVariable(v)) continue;
@@ -226,8 +228,9 @@ void PROmodel::build_hists_and_combined(const PROpeller &prop, bool filter_by_mo
 
             trips.emplace_back(rbin, (long int)col * n_phys_bins + event_flat[i], prop.added_weights[i]);
         }
-        H_combined[v] = HMatrix(n_reco_v, n_phys_bins * J);
-        H_combined[v].setFromTriplets(trips.begin(), trips.end());
+        Eigen::SparseMatrix<double, Eigen::RowMajor, HMatrix::StorageIndex> sums(n_reco_v, n_phys_bins * J);
+        sums.setFromTriplets(trips.begin(), trips.end());
+        H_combined[v] = sums.cast<float>();
         H_combined[v].makeCompressed();
 
         const double total = (double)n_reco_v * (double)(n_phys_bins * J);
@@ -248,7 +251,7 @@ Eigen::MatrixXf PROmodel::compute_N_truth(const PROpeller &prop, bool filter_by_
             throw std::logic_error("compute_N_truth on a physics grid with underflow/overflow cells; set truth_overflow_cells = false");
     }
 
-    Eigen::MatrixXf N = Eigen::MatrixXf::Zero(n_phys_bins, J);
+    Eigen::MatrixXd N = Eigen::MatrixXd::Zero(n_phys_bins, J);
     for(size_t i = 0; i < prop.NEvent(); ++i) {
         int j = filter_by_model_rule ? prop.model_rule[i] : 0;
         if(j < 0 || (size_t)j >= J) continue;
@@ -262,7 +265,7 @@ Eigen::MatrixXf PROmodel::compute_N_truth(const PROpeller &prop, bool filter_by_
         if(!valid) continue;
         N(flat_phys, j) += prop.added_weights[i];
     }
-    return N;
+    return N.cast<float>();
 }
 
 Eigen::MatrixXf PROmodel::get_probs(const Eigen::VectorXf &phys, const std::vector<std::vector<float>> &var_arrs) const {

@@ -191,7 +191,8 @@ namespace PROfit{
              * @brief Fill the given bin, updating both the bin content and its error.
              * @param bin_index  0-based global bin index.  No range check is performed.
              * @param weight     Event weight to accumulate into the bin.
-             * @note Neither Fill() nor QuickFill() perform bounds checking.
+             * @note Neither Fill() nor QuickFill() perform bounds checking. Both add in float:
+             * for loops over events use PROspecAccumulator instead.
              */
             void Fill(int bin_index, float weight);
             /**
@@ -337,6 +338,45 @@ namespace PROfit{
             PROspec operator*(float scale) const;
             /** @brief In-place scalar multiplication. */
             PROspec& operator*=(float scale);
+    };
+
+    /**
+     * @brief Per-bin sums of event weights, and optionally of squared weights, kept in double.
+     * @details Use this, not PROspec::Fill/QuickFill, for any loop over events. A float `+=`
+     * of many similar weights drifts: ~0.1% at 1e5 events in one bin, ~1% at 1e6, and past
+     * 2^24 ≈ 1.7e7 the sum stops growing. Squared weights can also overflow float: an event
+     * weight above ~1.8e19 (e.g. an <MCFile> without pot=) gives w² = inf. The sums are
+     * rounded to float once, by ToPROspec().
+     */
+    struct PROspecAccumulator {
+        Eigen::VectorXd sumw;   ///< Σw per bin.
+        Eigen::VectorXd sumw2;  ///< Σw² per bin; empty when errors are not tracked.
+
+        /**
+         * @param num_bins     Number of bins.
+         * @param with_errors  Also accumulate Σw² (needed for ToPROspec's sqrt(Σw²) errors).
+         */
+        explicit PROspecAccumulator(Eigen::Index num_bins, bool with_errors = true)
+            : sumw(Eigen::VectorXd::Zero(num_bins)), sumw2(Eigen::VectorXd::Zero(with_errors ? num_bins : 0)) {}
+
+        /** @brief Add an event of weight @p w to @p bin. No range check: skip bin < 0 before calling. */
+        inline void Fill(int bin, double w) {
+            sumw(bin) += w;
+            if(sumw2.size()) sumw2(bin) += w * w;
+        }
+
+        /** @brief Add another accumulator bin by bin (same size and error tracking). */
+        inline void Add(const PROspecAccumulator &other) {
+            sumw += other.sumw;
+            if(sumw2.size()) sumw2 += other.sumw2;
+        }
+
+        /** @brief The float spectrum: contents Σw, errors sqrt(Σw²) (zero without error tracking). */
+        PROspec ToPROspec() const {
+            const Eigen::VectorXf err = sumw2.size() ? Eigen::VectorXf(sumw2.cwiseSqrt().cast<float>())
+                                                     : Eigen::VectorXf::Zero(sumw.size());
+            return PROspec(sumw.cast<float>(), err);
+        }
     };
 
 }

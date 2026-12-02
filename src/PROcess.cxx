@@ -469,9 +469,9 @@ namespace PROfit {
                 probs = inmodel.get_probs(phys, var_arrs);
             }
 
+            PROspecAccumulator sums(myspectrum.GetNbins());
             for(size_t i = 0; i < inprop.NEvent(); ++i) {
-                // Out-of-range events have bin index -1; PROspec::Fill does no
-                // bounds checking, so filling would corrupt memory.
+                // Out-of-range events have bin index -1; Fill does no bounds checking.
                 const int reco_bin = inprop.VariableBinIndex(var_index, i);
                 if(reco_bin < 0) continue;
 
@@ -489,8 +489,9 @@ namespace PROfit {
                     systw *= insyst.GetSplineFactor(j, shifts, spline_bin);
                 }
                 float finalw = oscw * systw * add_w;
-                myspectrum.Fill(reco_bin, finalw);
+                sums.Fill(reco_bin, finalw);
             }
+            myspectrum = sums.ToPROspec();
         }
         return myspectrum;
     }
@@ -521,6 +522,7 @@ namespace PROfit {
           spec = FillSpectra(inconfig, inprop, insyst, model, params, binned, var_index).Spec();
 
         }else{//currently never run
+            PROspecAccumulator sums(spec.size(), /*with_errors=*/false);
             for(size_t i = 0; i<inprop.NEvent(); ++i){
                 float add_w = inprop.added_weights[i]; 
                 float systw = 1;
@@ -531,9 +533,10 @@ namespace PROfit {
                 }
                 if(inprop.VariableBinIndex(var_index, i) >= 0) {
                     float finalw = systw * add_w;
-                    spec(inprop.VariableBinIndex(var_index, i)) += finalw;
+                    sums.Fill(inprop.VariableBinIndex(var_index, i), finalw);
                 }
             }
+            spec = sums.sumw.cast<float>();
         }
 
         if(insyst.GetNCovar() == 0) {
