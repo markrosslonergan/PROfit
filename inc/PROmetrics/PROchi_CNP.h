@@ -19,10 +19,8 @@ namespace PROfit {
      * @brief Combined Neyman-Pearson covariance metric.
      * @details The variance is a per-bin function of the collapsed prediction, so the
      * analytic gradient comes from statisticalVarianceSlope() exactly as for PROchi_pearson.
-     * @note PROCNP retains owned copies of the configuration and propeller for
-     * thread-safe FC pseudo-experiments. The model remains a non-owning
-     * reference to avoid slicing derived PROmodel implementations, while data
-     * is owned by PROmetric.
+     * @note Like the other covariance metrics, PROCNP refers to the caller's configuration,
+     * propeller and model; only the data is owned (by PROmetric).
      */
     class PROCNP : public PROcovariance {
         protected:
@@ -38,8 +36,6 @@ namespace PROfit {
             /** @brief One-sided full FD (EventByEvent only), as for PROchi_pearson. */
             GradientMode analyticFallbackMode() const override;
 
-            Eigen::VectorXf singleChannelStatVariances(
-                const Eigen::VectorXf &collapsed_cv, const Eigen::VectorXf &comparison) const override;
 
         public:
             PROCNP(const std::string tag, const PROconfig &conin, const PROpeller &pin,

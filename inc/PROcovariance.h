@@ -40,16 +40,6 @@ namespace PROfit{
     class PROcovariance : public PROmetric
     {
         protected:
-            // NOTE: declaration order is load-bearing. owned_config / owned_peller must be
-            // declared (and therefore initialised) BEFORE the config / peller references
-            // below, which bind to them when own_config_and_peller is set.
-            //
-            // CNP historically owns immutable config/propeller snapshots for
-            // FC workers. Other covariance metrics leave these empty and bind
-            // config/peller directly to the caller-owned inputs.
-            std::optional<PROconfig> owned_config;
-            std::optional<PROpeller> owned_peller;
-
             /**
              * @brief Per-bin statistical variance used to build M inside operator().
              * @param collapsed_prediction  Predicted spectrum, already collapsed to the
@@ -163,7 +153,7 @@ namespace PROfit{
             bool nec_valid = false;                         ///< True iff buildConstantStatCache() populated the cache above.
 
             /*Function: Constructor bringing all objects together*/
-            PROcovariance(const std::string tag, const PROconfig &conin, const PROpeller &pin, const PROsyst *systin, const PROmodel &modelin, const PROdata &datain, EvalStrategy strat = EventByEvent, bool shape_only = false, std::vector<float> physics_param_fixed = std::vector<float>(), bool own_config_and_peller = false);
+            PROcovariance(const std::string tag, const PROconfig &conin, const PROpeller &pin, const PROsyst *systin, const PROmodel &modelin, const PROdata &datain, EvalStrategy strat = EventByEvent, bool shape_only = false, std::vector<float> physics_param_fixed = std::vector<float>());
 
             PROcovariance(const PROcovariance &) = delete;
             PROcovariance &operator=(const PROcovariance &) = delete;

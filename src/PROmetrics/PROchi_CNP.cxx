@@ -16,7 +16,7 @@ PROCNP::PROCNP(const std::string tag, const PROconfig &conin, const PROpeller &p
                EvalStrategy strat, bool shape_only,
                std::vector<float> physics_param_fixed)
     : PROcovariance(tag, conin, pin, systin, modelin, datain, strat, shape_only,
-                    physics_param_fixed, true) {
+                    physics_param_fixed) {
     // No buildConstantStatCache() here: mu, and therefore the CNP variance, is the
     // prediction, so the reduced statistical covariance is rebuilt per evaluation.
 }
@@ -59,21 +59,6 @@ Eigen::VectorXf PROCNP::statisticalVarianceSlope(const Eigen::VectorXf &collapse
         else                  slope(i) = (float)(6.0 * n * n / ((mu + 2.0 * n) * (mu + 2.0 * n)));
     }
     return slope;
-}
-
-Eigen::VectorXf PROCNP::singleChannelStatVariances(const Eigen::VectorXf &collapsed_cv,
-                                                   const Eigen::VectorXf &comparison) const {
-    // Same convention as the fit path: mu is the prediction handed in by the caller.
-    // (The comparison is the observed data in every mode.)
-    const Eigen::VectorXf &obs = data.Spec();
-    Eigen::VectorXf variances(obs.size());
-    for(Eigen::Index i = 0; i < obs.size(); ++i) {
-        const float mu = std::max(collapsed_cv(i), kMinCNPMu);
-        variances(i) = obs(i) == 0.0f
-            ? mu / 2.0f
-            : (float)(3.0 / (1.0 / comparison(i) + 2.0 / mu));
-    }
-    return variances;
 }
 
 PROmetric *PROCNP::Clone() const {

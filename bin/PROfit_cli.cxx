@@ -51,7 +51,7 @@ PROpt::PROpt(int argc, char **argv) {
             "Applied only to the i_prime variable. Mutually informative with --poisson-throw, but "
             "the pseudo-experiment already includes its own Poisson step — passing both is redundant.");
         app.add_flag("--scale-by-width", binwidth_scale, "Scale histgrams by 1/(bin width).");
-        app.add_flag("--data-mc-ratio", data_mc_ratio, "For ratio plots, use data/pre-fit mc instead of data/best-fit mc.");
+        app.add_flag("--data-mc-ratio", data_mc_ratio, "Ratio panels of the global and profile spectra show data over pre-fit MC instead of data over the best fit.");
         app.add_option("--scale", scale_arg, "Scale detector POT by a given value: <pattern> <factor> pairs, pattern matched against subchannel fullnames as an unanchored regex (plain substrings work).");
         app.add_option("--plot-bounds", bound_list, "Plot bounds, set by  string float pairs. Available strings are ymax,ratmin,ratmax."); 
         app.add_flag("--plot-ratios", plot_channel_ratios,
@@ -63,7 +63,7 @@ PROpt::PROpt(int argc, char **argv) {
         app.add_flag("--event-by-event", eventbyevent, "Do you want to weight event-by-event?");
         app.add_flag("--statonly", statonly, "Run a stats only surface instead of fitting systematics");
         app.add_flag("--force", force,"Force loading binary data even if hash is incorrect (Be Careful!)");
-        app.add_flag("--no-xrootd", noxrootd,"Do not use XRootD, which is enabled by default");
+        app.add_flag("--no-xrootd", noxrootd,"Read /pnfs paths as local files instead of rewriting them to XRootD URLs (the rewriting is on by default).");
         app.add_flag("--syst-only", systs_only, "Force fitting over nuisance parameters only, currently just --fix's them");
         app.add_flag("--area-norm", area_normalized, "Make area normalized histograms.");
         app.add_flag("--legend-counts", legend_counts, "Append each stacked subchannel's integrated event count to its legend entry (plot, global and profile stacks).");
@@ -83,11 +83,16 @@ PROpt::PROpt(int argc, char **argv) {
             ->excludes(projector_prefit_opt);
         app.add_option("--projector-knobs", projector_config.num_decomp_knobs,
             "PROjector: number of covariance eigenmodes promoted to spline knobs in the pre-fit "
-            "(-1 = all positive modes, exact, no residual). Stored in the constraint file and "
+            "(-1 = every mode above 1e-4 of the largest). Smaller modes are never dropped: they stay "
+            "in the fit as the residual covariance PROjector_cov_resid_cov. Stored in the constraint file and "
             "reused automatically in stage 2.")->default_val(-1);
         app.add_option("--projector-keep-cov", projector_config.keep_covariance,
             "PROjector: covariance systematics to NOT promote (they stay as unconstrained "
             "covariance in both stages, e.g. detector-local systematics with no near/far correlation).");
+        app.add_flag("--projector-drop-residual", projector_config.drop_residual,
+            "PROjector pre-fit: drop the covariance modes that are not promoted to knobs instead of keeping them as "
+            "the residual covariance PROjector_cov_resid_cov. Needed for -c poisson, which has no covariance term. "
+            "The log states the share of the variance dropped. Stored in the constraint file and reused in stage 2.");
         app.add_flag("--projector-float-physics", projector_config.float_physics,
             "PROjector pre-fit: float the physics parameters instead of fixing them at CV; the "
             "saved posterior is then the physics-marginalized nuisance covariance.");
@@ -192,9 +197,8 @@ PROpt::PROpt(int argc, char **argv) {
         proplot_command = app.add_subcommand("plot", "Make plots of CV, or injected point with error bars and covariance.");
         proplot_command->add_flag("--with-splines", with_splines, "Include graphs of splines in output.");
         proplot_command->add_flag("--with-subcovar", with_subcovar,
-            "Generate the uncollapsed covariance/correlation matrix plots (<tag>_PROplot_Covar.pdf and the "
-            "Covariance directory in the ROOT output). Off by default: with many "
-            "bins/systematics these are slow to build and produce very large PDFs.");
+            "As --with-covar, plus the uncollapsed (per-subchannel) matrices: <tag>_PROplot_Covar.pdf "
+            "then holds every matrix. Off by default: slow to build, and the PDF gets very large.");
         proplot_command->add_flag("--with-covar", with_covar,
             "Generate the collapsed covariance/correlation matrix plots (<tag>_PROplot_Covar.pdf and the "
             "Covariance directory in the ROOT output). Off by default: with many "
@@ -330,7 +334,7 @@ PROpt::PROpt(int argc, char **argv) {
             "Default -1 = disabled. Overrides --update-layer when >= 0. "
             "Example: --update-only-layer 2 --n-pe-min 100 adds exactly 100 PEs to L=2 cells, nothing to L=0/1/3.");
         afc_command->add_option("--wilson-eps", afc_wilson_eps,
-            "Wilson half-width target. Unused for init-bank now (doubling rule); reserved for slice 2c classification.");
+            "Reserved for a future classification mode: no current mode uses it (init-bank only echoes it in its log).");
         afc_command->add_option("--n-brazil-throws", afc_n_brazil_throws,
             "Number of pseudo-experiment throws for --mode brazil. Each throw is one FC-style realisation "
             "(syst+stat) classified against the bank. Aggregated into per-cell inclusion fractions and "
@@ -340,7 +344,7 @@ PROpt::PROpt(int argc, char **argv) {
             "america: +-1sigma blue with white stars, +-2sigma red/white horizontal stripes. "
             "ireland: alternating green/off-white/orange/off-white vertical stripes (+-2sigma paler).")
             ->check(CLI::IsMember({"america", "ireland"}));
-        afc_command->add_option("--roi-band", afc_roi_band, "ROI Delta-chi^2 band (slice 2c).");
+        afc_command->add_option("--roi-band", afc_roi_band, "Reserved for a future classification mode: currently has no effect.");
 
         //PROglobal
         global_command = app.add_subcommand("global", "Just do a single global fit.");
@@ -357,10 +361,10 @@ PROpt::PROpt(int argc, char **argv) {
             "The legacy curve and band are drawn green instead of the usual post-fit red. "
             " for studies and reproducing old plots.");
 
-        mcmc_command = app.add_subcommand("mcmc", "Get bayesian posteriors using MCMC");
-        mcmc_command->add_option("--vars", mcmc_vars, "Variables to find posteriors of.");
-        mcmc_command->add_option("--nchains", mcmc_chains, "Number of chains to run with MCMC.")->default_val(1);
-        mcmc_command->add_flag("--hmc", hmc, "Run Hamiltonian MC instead of Metropolis");
+        mcmc_command = app.add_subcommand("mcmc", "Standalone MCMC posteriors. Work in progress and not fully functional yet: not for results.");
+        mcmc_command->add_option("--vars", mcmc_vars, "Not implemented yet: accepted but ignored (chains are written for every parameter).");
+        mcmc_command->add_option("--nchains", mcmc_chains, "Number of Metropolis chains to run.")->default_val(1);
+        mcmc_command->add_flag("--hmc", hmc, "Use the experimental Hamiltonian (NUTS) sampler instead of Metropolis.");
 
         //PROtest, test things
         protest_command = app.add_subcommand("protest", "Testing ground for rapid quick tests.");
@@ -370,7 +374,7 @@ PROpt::PROpt(int argc, char **argv) {
         // — no separate metric-class flag needed here.
         bench_command = app.add_subcommand("scale-test", "Run timing benchmarks for FillSpectra / metric / fit hot paths and emit greppable [SCALETEST] LOG lines.");
         bench_command->add_option("-N,--n", bench_N, "Base call count: FillSpectra=N, metric=N/10, fit=N/100.")->default_val(1000);
-        bench_command->add_option("--tests", bench_tests_str, "Comma-separated subset of {a..p} or {fillspectra,metric,metricgrad,fit,pseudo,collapse,mcmc,all,gradcheck,gradmodes,grad,priorthrow}. Default 'all'. gradcheck (o) validates every gradient mode vs central-full FD; gradmodes (p) runs N/100 full fits per (fit preset x gradient mode) with matched seeds and emits [GRADBENCH] lines; priorthrow (q) validates the spline-prior sampler on synthetic correlated priors ([PRIORTHROW] lines, 100 N draws per case). None of these is in 'all'.")->default_val("all");
+        bench_command->add_option("--tests", bench_tests_str, "Comma-separated subset of {a..r} or {fillspectra,metric,metricgrad,fit,pseudo,collapse,mcmc,all,gradcheck,gradmodes,grad,priorthrow,cov2spline}. Default 'all'. gradcheck (o) validates every gradient mode vs central-full FD; gradmodes (p) runs N/100 full fits per (fit preset x gradient mode) with matched seeds and emits [GRADBENCH] lines; priorthrow (q) validates the spline-prior sampler on synthetic correlated priors ([PRIORTHROW] lines, 100 N draws per case); cov2spline (r) checks on synthetic covariances that covariance_to_spline knobs plus the residual reproduce the input ([COV2SPLINE] lines). None of these is in 'all'.")->default_val("all");
         bench_command->add_option("--grad-presets", bench_grad_presets, "Comma-separated preset names restricting the gradmodes (p) benchmark grid, e.g. 'grad-fast,grad-good'. Empty = all presets. Universes/seeds depend only on the fixed rng seed, so a filtered run's CSV rows can be concatenated with an earlier full run's.")->default_val("");
         bench_command->add_flag("--throw-systs", bench_throw_systs, "gradmodes (p) benchmark: generate universes as FC-style pseudo-experiments (thrown spline pulls + covariance shift + Poisson) instead of Poisson-only fluctuations. CSV name gains a _syst suffix.");
         bench_command->add_flag("--throw-phys", bench_throw_phys, "gradmodes (p) benchmark: draw each universe's truth physics point uniformly within the fit bounds (per-universe truth columns added to the CSV). CSV name gains a _phys/_systphys suffix.");

@@ -19,12 +19,10 @@ namespace {
     }
 }
 
-PROcovariance::PROcovariance(const std::string tag, const PROconfig &conin, const PROpeller &pin, const PROsyst *systin, const PROmodel &modelin, const PROdata &datain, EvalStrategy strat, bool shape_only, std::vector<float> physics_param_fixed, bool own_config_and_peller)
+PROcovariance::PROcovariance(const std::string tag, const PROconfig &conin, const PROpeller &pin, const PROsyst *systin, const PROmodel &modelin, const PROdata &datain, EvalStrategy strat, bool shape_only, std::vector<float> physics_param_fixed)
     : PROmetric(tag, conin, systin, modelin, datain, strat, shape_only, physics_param_fixed),
-      owned_config(own_config_and_peller ? std::optional<PROconfig>(conin) : std::nullopt),
-      owned_peller(own_config_and_peller ? std::optional<PROpeller>(pin) : std::nullopt),
-      config(owned_config ? *owned_config : conin),
-      peller(owned_peller ? *owned_peller : pin) {
+      config(conin),
+      peller(pin) {
     buildSplinePrior(conin);
 
     cov_lndet = conin.m_covariance_options.lndet;
@@ -244,9 +242,12 @@ float PROcovariance::operator()(const Eigen::VectorXf &param, Eigen::VectorXf &g
                 L"mc spec: %6%\ndata spec: %7%")
             % __func__ % value % covar_portion % pull % delta % collapsed_mc_spec
             % data.Spec();
-        // stat covariance diagonal (normdata) for diagnostics
-        for (Eigen::Index i = 0; i < normdata.size(); ++i) {
-            log<LOG_ERROR>(L"%1% || ERROR: stat covariance diagonal (%2%) = %3%") % __func__ % i % normdata(i);
+        // The statistical variance that went into M for each bin in the sum, next to its data.
+        for(size_t k = 0; k < reduced_size; ++k) {
+            const Eigen::Index b = non_empty_indices[k];
+            const float var = frozen ? frozen_var(b)
+                            : nec_valid ? nec_reduced_stat_cov((Eigen::Index)k, (Eigen::Index)k) : stat_variances(b);
+            log<LOG_ERROR>(L"%1% || ERROR: bin %2%: statistical variance %3%, data %4%") % __func__ % b % var % normdata(b);
         }
         throw std::runtime_error("NANs in Chi().");
 

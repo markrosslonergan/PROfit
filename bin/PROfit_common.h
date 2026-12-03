@@ -297,6 +297,8 @@ void poisson_covariance_check(const PROpt &options, const PROconfig &config, con
 void prior_correlation_check(const PROconfig &config, const PROsyst &systs, const std::vector<std::string> &all_spline_names);
 /// Build each variable's SplinePriorSampler once; fatal if a correlated block cannot be thrown.
 void prior_sampler_check(const PROconfig &config, const std::vector<PROsyst> &variable_systs);
+/// Warn about norm systematics binned in another variable than the one being fitted.
+void norm_binning_check(const PROconfig &config, const PROsyst &systs);
 // Statistical overlap (PROoverlap.h): metric and data/MC/toy consistency, fatal on misuse.
 void stat_overlap_check(const PROpt &options, const PROpeller &prop, const PROmodel &model, const PROdata &data, bool use_real_data);
 // Re-lay the spline part of a [physics, splines] vector from old_names' order onto new_names'

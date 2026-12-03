@@ -906,6 +906,109 @@ void run_prior_throw_check(const PROconfig &config, const PROsyst &syst, int ndr
     }
 }
 
+// Checks of PROsyst::DecomposeCovariance on synthetic fractional covariances (scale-test --tests
+// cov2spline): whatever the number of knobs, knobs + residual must give back the input, and a
+// residual that is only rounding noise must not be registered. The last case uses the run's own
+// summed covariance. One [COV2SPLINE] line per case.
+void run_cov2spline_check(const PROsyst &syst, uint32_t seed) {
+    auto emit = [](const std::string &name, bool pass, const std::string &detail) {
+        log<LOG_INFO>(L"[COV2SPLINE] case=%1% %2% %3%") % name.c_str() % (pass ? "PASS" : "FAIL") % detail.c_str();
+    };
+    // || F - (knobs + residual) || / || F ||, from the float pieces the fit uses.
+    auto closure = [](const PROsyst::CovSplineDecomp &d) {
+        const Eigen::MatrixXd f = d.frac_cov.cast<double>();
+        Eigen::MatrixXd rebuilt = Eigen::MatrixXd::Zero(f.rows(), f.cols());
+        for(int idx : d.kept) {
+            const Eigen::VectorXd v = d.eigvecs.col(idx).cast<double>();
+            rebuilt += (double)d.eigvals(idx) * v * v.transpose();
+        }
+        if(d.residual_cov.size() > 0) rebuilt += d.residual_cov.cast<double>();
+        return f.norm() > 0 ? (f - rebuilt).norm() / f.norm() : 0.0;
+    };
+    std::mt19937 rng(seed);
+    std::normal_distribution<double> gaus;
+    auto random_matrix = [&](int rows, int cols) {
+        Eigen::MatrixXd g(rows, cols);
+        for(int c = 0; c < cols; ++c) for(int r = 0; r < rows; ++r) g(r, c) = gaus(rng);
+        return g;
+    };
+    // A PSD matrix with exactly these non-zero eigenvalues, stored in float like every real input.
+    auto low_rank = [&](int n, const std::vector<double> &lambdas) {
+        const int k = (int)lambdas.size();
+        const Eigen::MatrixXd q = Eigen::HouseholderQR<Eigen::MatrixXd>(random_matrix(n, k)).householderQ() * Eigen::MatrixXd::Identity(n, k);
+        const Eigen::VectorXd l = Eigen::Map<const Eigen::VectorXd>(lambdas.data(), k);
+        return Eigen::MatrixXf((q * l.asDiagonal() * q.transpose()).cast<float>());
+    };
+    const double tol = 1e-5;
+    auto describe = [&](const PROsyst::CovSplineDecomp &d) {
+        std::ostringstream os;
+        os << "knobs=" << d.kept.size() << " residual_modes=" << d.residual.size()
+           << " residual_share=" << (d.trace > 0 ? d.trace_residual / d.trace : 0.0)
+           << " registered=" << (d.residual_cov.size() > 0) << " closure=" << closure(d);
+        return os.str();
+    };
+
+    {   // A 10% fully correlated normalisation plus an uncorrelated 0.8% per bin: the per-bin modes
+        // are too small to be knobs and must all end up in the residual.
+        const int n = 80;
+        const double per_bin = 0.008 * 0.008;
+        const Eigen::MatrixXf f = (Eigen::MatrixXd::Constant(n, n, 0.01) + per_bin * Eigen::MatrixXd::Identity(n, n)).cast<float>();
+        const auto d = PROsyst::DecomposeCovariance(f, -1);
+        const double expect = (n - 1) * per_bin;
+        const bool ok = d.kept.size() == 1 && (int)d.residual.size() == n - 1 && d.residual_cov.size() > 0
+                     && std::abs(d.trace_residual - expect) < 1e-2 * expect && closure(d) < tol;
+        emit("small_modes_kept", ok, describe(d));
+    }
+    const Eigen::MatrixXf rank5 = low_rank(60, {0.5, 0.2, 0.1, 0.05, 0.02});
+    {   // A cap on the knob count sends the remaining real modes to the residual.
+        const auto d = PROsyst::DecomposeCovariance(rank5, 2);
+        const bool ok = d.kept.size() == 2 && d.residual_cov.size() > 0 && std::abs(d.trace_kept - 0.7) < 1e-4
+                     && std::abs(d.trace_residual - 0.17) < 1e-4 && closure(d) < tol;
+        emit("knob_cap", ok, describe(d));
+    }
+    {   // With every real mode a knob, what is left is rounding noise: no residual.
+        const auto d = PROsyst::DecomposeCovariance(rank5, -1);
+        const bool ok = d.kept.size() == 5 && !d.residual_significant && d.residual_cov.size() == 0 && closure(d) < tol;
+        emit("noise_only", ok, describe(d));
+    }
+    {   // The knob threshold is relative: a 0.1% normalisation (eigenvalue 2e-5) still gets its knob.
+        const Eigen::MatrixXf f = Eigen::MatrixXd::Constant(20, 20, 1e-6).cast<float>();
+        const auto d = PROsyst::DecomposeCovariance(f, -1);
+        const bool ok = d.kept.size() == 1 && d.trace > 0 && d.trace_kept / d.trace > 0.999 && closure(d) < tol;
+        emit("small_matrix", ok, describe(d));
+    }
+    {   // Each knob's eigenvector has its largest-magnitude component positive.
+        const auto d = PROsyst::DecomposeCovariance(rank5, -1);
+        bool ok = !d.kept.empty();
+        for(int idx : d.kept) {
+            Eigen::Index imax = 0;
+            d.eigvecs.col(idx).cwiseAbs().maxCoeff(&imax);
+            ok = ok && d.eigvecs(imax, idx) > 0.0f;
+        }
+        emit("sign_fixed", ok, describe(d));
+    }
+    {   // A full-rank covariance from 200 universes with a bin-dependent 5% scale: closure for a
+        // knob cap and for every mode a knob.
+        const int n = 40, nuniv = 200;
+        Eigen::MatrixXd g = random_matrix(n, nuniv);
+        for(int b = 0; b < n; ++b) g.row(b) *= 0.05 * (1.0 + 0.5 * std::sin(0.3 * b));
+        const Eigen::MatrixXf f = (g * g.transpose() / nuniv).cast<float>();
+        const auto capped = PROsyst::DecomposeCovariance(f, 3);
+        const auto all = PROsyst::DecomposeCovariance(f, -1);
+        const bool ok = capped.kept.size() == 3 && capped.residual_cov.size() > 0 && closure(capped) < tol
+                     && all.kept.size() >= capped.kept.size() && closure(all) < tol;
+        emit("multisim_like", ok, describe(capped) + " | all: " + describe(all));
+    }
+    if(syst.GetNCovar() > 0 && syst.fractional_covariance.rows() > 0) {
+        // This run's total fractional covariance (MC statistics included), capped and uncapped.
+        const auto capped = PROsyst::DecomposeCovariance(syst.fractional_covariance, 2);
+        const auto all = PROsyst::DecomposeCovariance(syst.fractional_covariance, -1);
+        const bool ok = !capped.kept.empty() && closure(capped) < tol && closure(all) < tol
+                     && std::abs(capped.trace - all.trace) <= 1e-9 * all.trace;
+        emit("run_covariance", ok, describe(capped) + " | all: " + describe(all));
+    }
+}
+
 std::vector<BenchResult> run_scale_test(
     const PROconfig &config,
     const PROpeller &prop,
@@ -1041,6 +1144,11 @@ std::vector<BenchResult> run_scale_test(
     // ---- (q) Spline-prior sampler validation ----
     if (opts.tests & Bench_PriorThrow) {
         run_prior_throw_check(config, syst, std::max(1000, 100 * opts.N), opts.rng_seed ^ 0x100u);
+    }
+
+    // ---- (r) Covariance-to-spline decomposition checks ----
+    if (opts.tests & Bench_Cov2Spline) {
+        run_cov2spline_check(syst, opts.rng_seed ^ 0x200u);
     }
 
     // ---- (p) Fit benchmark: preset × gradient-mode sweep ----

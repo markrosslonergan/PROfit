@@ -668,6 +668,23 @@ int PROconfig::LoadFromXML(const std::string &filename){
             m_channel_variable_dims.push_back({});
 
 
+            // Variables are numbered with every <bins2D> before every <bins>, and that number is what
+            // variable_index=, binning="varN", xvar=/yvar= and --fit-variable mean. Requiring the XML
+            // to be written in the same order keeps the numbering equal to what the user reads.
+            {
+                bool seen_1d = false;
+                for(tinyxml2::XMLElement *e = pChan->FirstChildElement(); e; e = e->NextSiblingElement()) {
+                    const std::string tag = e->Name();
+                    if(tag == "bins") seen_1d = true;
+                    if(tag != "bins2D" || !seen_1d) continue;
+                    const std::string msg = "Channel '" + m_channel_names.back() + "': a <bins2D> is written after a <bins>. "
+                        "Variables are numbered with every <bins2D> first, so write all <bins2D> entries of a channel before its first <bins>, "
+                        "and check that variable_index=, binning=\"varN\", xvar=/yvar= and --fit-variable still point at the variables you mean.";
+                    log<LOG_ERROR>(L"%1% || %2%") % __func__ % msg.c_str();
+                    throw std::invalid_argument(msg);
+                }
+            }
+
             tinyxml2::XMLElement *pBin2DO = pChan->FirstChildElement("bins2D"); // 2D Bins
             while(pBin2DO){
                 const char* omin_x = pBin2DO->Attribute("minx");

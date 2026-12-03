@@ -55,8 +55,9 @@ namespace PROfit {
     struct PROjectorRunConfig {
         std::string prefit_pattern;   ///< Non-empty => stage-1 pre-fit mode; unanchored regex matched against subchannel fullnames (plain substrings work).
         std::string constraint_file;  ///< Non-empty => stage-2 projected mode; path to a saved constraint file.
-        int num_decomp_knobs = -1;    ///< Eigenmodes kept when promoting covariance to splines (-1 = all positive modes, no residual).
+        int num_decomp_knobs = -1;    ///< Eigenmodes kept when promoting covariance to splines (-1 = every mode above PROsyst::kKnobRelTol of the largest). Smaller modes stay as a residual covariance.
         std::vector<std::string> keep_covariance; ///< Covariance systematics NOT promoted (stay as unconstrained covariance).
+        bool drop_residual = false;   ///< Pre-fit: drop the modes that do not become knobs instead of keeping them as a residual covariance (-c poisson needs it).
         bool float_physics = false;   ///< Pre-fit: float physics parameters and save the marginal nuisance covariance (default: fix at CV).
         bool force = false;           ///< Skip config-hash consistency check when loading a constraint.
         bool shape_only = false;      ///< This run is --shapeonly; must match the constraint's (stage 2).
@@ -88,6 +89,8 @@ namespace PROfit {
         bool shape_only = false;          ///< Pre-fit ran --shapeonly (class version >= 1; older files load as false).
         bool lndet = false;               ///< Pre-fit ran --lndet (class version >= 2; older files load as false).
         bool frozen_cov = false;          ///< Pre-fit ran --fixed-cov (class version >= 2; older files load as false).
+        int promotion_version = 1;        ///< PROsyst::kCov2SplineVersion of the pre-fit (class version >= 3; older files load as 1).
+        bool drop_residual = false;       ///< Pre-fit dropped the non-knob modes (class version >= 3; older files load as false).
 
         template<class Archive>
         void serialize(Archive &ar, const unsigned int version) {
@@ -105,6 +108,7 @@ namespace PROfit {
             ar & prefit_chi2;
             if(version >= 1) ar & shape_only;
             if(version >= 2) { ar & lndet; ar & frozen_cov; }
+            if(version >= 3) { ar & promotion_version; ar & drop_residual; }
         }
 
         void save(const std::string &filename) const;
@@ -146,11 +150,13 @@ namespace PROfit {
      * plotname map for the synthesized knobs. NOTE: the "mcstat" covariance is never
      * promoted (it is diagonal with no cross-detector correlations to propagate).
      * @param var_index The variable/binning index this PROsyst was built for (config.i_prime).
+     * @param drop_residual Do not keep the modes that are not knobs (their variance is dropped, and logged).
      * @return Number of spline knobs added.
      */
     size_t PROjectorPromoteCovariance(PROconfig &config, PROsyst &systs, size_t var_index,
                                       int num_decomp_knobs,
-                                      const std::vector<std::string> &keep_covariance);
+                                      const std::vector<std::string> &keep_covariance,
+                                      bool drop_residual = false);
 
     /**
      * @brief One-stop PROjector hook called from PROfit.cxx.
@@ -190,6 +196,6 @@ namespace PROfit {
 
 }
 
-BOOST_CLASS_VERSION(PROfit::PROjectorConstraint, 2)
+BOOST_CLASS_VERSION(PROfit::PROjectorConstraint, 3)
 
 #endif

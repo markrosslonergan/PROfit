@@ -235,8 +235,11 @@ Three things to keep in mind:
 </channel>
 ```
 
-Each `<bins>` entry is one *variable*, numbered from 0 in the order they appear
-(any `<bins2D>` entries come first, then the 1D `<bins>`). With no `fit=`
+Each `<bins>` entry is one *variable*, numbered from 0 in the order they appear.
+Any `<bins2D>` entries are numbered first, so they must also be *written* first:
+a `<bins2D>` after a `<bins>` in the same channel is a fatal error. That keeps
+the numbers used by `variable_index=`, `binning="varN"`, `xvar=`/`yvar=` and
+`--fit-variable` equal to the order you read in the XML. With no `fit=`
 attribute anywhere, the **first** entry is the fitting variable (reconstructed
 energy here); the rest are extra binnings that PROfit tracks and plots for you
 (`plot="false"` suppresses plotting of a variable, useful for the 200-bin
@@ -441,7 +444,13 @@ The `<allowlist>` attributes:
   matching the prior.
 * `mode="covariance_to_spline"` with `num_decomp_knobs=` promotes a
   covariance to its leading eigenmode splines (the same machinery PROjector
-  uses — see section 9). `restrict` bounds a spline's allowed range.
+  uses — see section 9). A mode becomes a knob when its eigenvalue is above
+  1e-4 of the largest one, and `num_decomp_knobs=N` keeps only the top N of
+  those. Nothing is dropped: every other mode stays in the fit as the
+  covariance `<name>_resid_cov` (unless `include_resid_cov="false"`, which
+  warns how much variance it discards). The log reports the share of the
+  variance carried by the knobs and by the residual. `restrict` bounds a
+  spline's allowed range.
 * `apply_to_subchannel="pattern"` — restrict ANY systematic to the
   subchannels whose fullname matches the pattern (same unanchored-regex
   matching as `norm`/`flat` — plain substrings work as-is, e.g.
@@ -807,8 +816,8 @@ accurate as `central-full` at the cost of roughly one evaluation, so it is
 the right choice for scans *and* publication runs. It applies to the
 `neyman`, `pearson`, `CNP` and `poisson` binned strategies (for `pearson` and
 `CNP` it also differentiates the prediction-valued statistical variance);
-`--eventbyevent` automatically
-falls back to `central-lin` (`pearson` and `CNP` with `--eventbyevent` to
+`--event-by-event` automatically
+falls back to `central-lin` (`pearson` and `CNP` with `--event-by-event` to
 `one-sided-full`: their statistical variance moves with the prediction, so the term
 Gauss-Newton drops is first-order and the lin modes can stall), each with
 a one-time warning. `central-full` remains
@@ -837,6 +846,14 @@ interleaves and can be hard to read.
 
 `-n/--nthread N` parallelizes all fitting code. `-m/--max N` truncates the
 MC event loop (quick tests only).
+
+A few less common global flags: `--no-xrootd` reads `/pnfs` paths as local
+files instead of rewriting them to XRootD URLs; `--syst-throws N` sets the
+number of throws per spline for the few spline-to-covariance conversions that
+have no closed form (visible-decay models and `spline_cross_quad` groups;
+default 500); `--legend-counts` appends each stacked subchannel's event count
+to its legend entry; and `--data-mc-ratio` makes the ratio panel of `global`
+and `profile` spectra data over pre-fit MC instead of data over the best fit.
 
 ### Keeping the arguments in a file: `--config`
 
@@ -886,6 +903,29 @@ PROfit --config tut_profile.toml -n 16 -o probe_v2  # command line overrides the
   one thread. The first log line echoes the xml, tag, output and nthread
   PROfit actually picked up, which is a quick check.
 
+### Benchmarks and self-checks: `scale-test`
+
+`scale-test` times the hot paths (FillSpectra, the metric, its gradient, a
+fit) and carries the built-in self-checks. `--tests` picks what runs; the
+default is the timing set. The checks are opt-in: `gradcheck` compares every
+gradient mode with central finite differences, `gradmodes` runs matched-seed
+fits per preset and gradient mode, `priorthrow` validates the spline-prior
+sampler, and `cov2spline` checks that covariance-to-spline knobs plus the
+residual reproduce the input covariance. `-N` is the base call count
+(FillSpectra N, metric N/10, fits N/100; default 1000). For `gradmodes`,
+`--grad-presets` restricts the presets compared, `--throw-systs` throws full
+pseudo-experiments instead of Poisson-only data, and `--throw-phys` draws each
+universe's true physics point at random inside the fit bounds.
+
+### `mcmc` (work in progress)
+
+The standalone `mcmc` subcommand is a work in progress and not fully
+functional yet: do not use it for results. It runs Metropolis chains over all
+parameters and writes them to `<tag>_<out>_PROMCMC_chains.root`. `--nchains N`
+sets the number of chains, `--hmc` switches to an experimental Hamiltonian
+sampler, and `--vars` is accepted but ignored. The post-fit MCMC inside
+`global` and `profile` (section 6) is separate, and is the supported one.
+
 ---
 
 # 4. Subcommand `process` — loading your files
@@ -910,6 +950,8 @@ Options:
   --with-splines              Include graphs of splines in output.
   --with-covar                Include the covariance/correlation matrix plots
                               (off by default since v3.0 — they are the slow part).
+  --with-subcovar             As --with-covar, plus the uncollapsed (per-subchannel)
+                              matrices. Slow, and the PDF gets very large.
   --no-frac-syst              Skip the fractional-systematics breakdown PDFs.
   --band-throws INT [2500]    Number of throws used to build the error band.
   --bkg-subtract TEXT         Pattern (unanchored regex; plain substrings work);
@@ -1270,7 +1312,9 @@ a zero-data bin), and is the **recommended** choice whenever bins can be low-sta
 term, so it is a fatal error to run it with any covariance-type systematic
 (MC-stat included) still selected: remove them with `--exclude-systs`. Under
 PROjector every covariance must be promoted (`--projector-knobs -1`, no
-`--projector-keep-cov`). The legacy
+`--projector-keep-cov`); modes too small to be knobs stay as
+`PROjector_cov_resid_cov`, which `poisson` refuses as well, so the pre-fit
+needs `--projector-drop-residual` (the log states the variance it drops). The legacy
 spellings `PROchi`, `PROCNP`, and `Poisson` still work as deprecated
 aliases (mapping to `neyman`/`CNP`/`poisson` with a one-time warning).
 All four have the closed-form analytic gradient (and the `grad-*` preset
@@ -1843,6 +1887,13 @@ for it to enter the meta-mesh), `--baseline-level` (levels always kept),
 `--cl` (target CLs), `--update-layer` / `--update-only-layer` (target which
 refinement layers get new PEs on an `init-bank` re-run), `--stat-only-throws`.
 
+Less common: `--prepass-contour-levels` (the Wilks Δχ² values the prepass
+refines around; default 2.30 5.99), `--prepass-delta-widen` (how far from a
+contour level, in Δχ², the prepass still refines; default 0.05) and
+`--flag america|ireland` (a flag-styled rendering of the `brazil` band PDF).
+`--wilson-eps` and `--roi-band` are reserved for a future classification mode
+and currently have no effect.
+
 ### Three physics parameters: profile FC
 
 With a 3+1 model you plot two parameters and the third, *z*, is a nuisance
@@ -2082,7 +2133,9 @@ What happens: every subchannel matching `_ND_` (unanchored regex — substrings 
 cover **whole channels** — χ² lives in collapsed space) is selected; all
 covariance-type systematics are *promoted* to their eigenmode splines so the
 fit has explicit parameters for them (`--projector-knobs N` limits to the top
-N modes + a residual covariance; the default -1 keeps all modes, exact);
+N modes; the default -1 promotes every mode above 1e-4 of the largest.
+Whatever is not promoted stays in the fit as a residual covariance, so no
+variance is lost);
 physics is fixed at CV; and the fit's posterior — best-fit point θ̂ plus the
 full correlated covariance Σ from a finite-difference Hessian — is written to
 the constraint file.
@@ -2090,6 +2143,7 @@ the constraint file.
 Useful stage-1 options:
 
 * `--projector-knobs 20` — promote only the leading 20 eigenmodes per covariance (remainder stays as a residual covariance)
+* `--projector-drop-residual` — drop the modes that are not promoted instead of keeping them as a residual covariance (needed for `-c poisson`; the log states how much variance is dropped)
 * `--projector-keep-cov MCStat DetSys...` — covariances to *not* promote (e.g. detector-local systematics with no ND/FD correlation; MC-stat is never promoted)
 * `--projector-float-physics` — float physics in the pre-fit; the saved posterior is then the physics-marginalized nuisance covariance
 
@@ -2129,6 +2183,10 @@ on the promoted spline parameters.
 * **Same XML, same binaries, same systematic selection in both stages** —
   hash-enforced; the constraint file also records the χ² metric (`-c`) and
   refuses a mismatch.
+* A constraint file stores the posterior of the eigenmode knobs as the pre-fit
+  defined them. Files written before 2026-12-03 used a different definition
+  (which modes become knobs, and their signs) and are refused: re-run the
+  pre-fit.
 * The pattern must cover whole channels: `--projector-prefit fullosc` (one
   subchannel) or `nu_` (everything) are refused loudly. Detector patterns
   like `"_ND_"` are the intended use.
