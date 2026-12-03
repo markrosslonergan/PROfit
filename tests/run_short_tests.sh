@@ -1016,6 +1016,22 @@ for bad in rho1 nonpd unknown dup cov nan; do
 done
 COMMON=("${SAVED_COMMON[@]}")
 
+# --- 24. fc --gof: toys and data share one statistic ----------------------------
+# Data are Asimov at sinsq2thme = 0.03 and the tested point is no oscillation, so the
+# observed statistic (nuisance-only chi^2 at the tested point) is large. Before
+# 2026-12-02 the observed value was the free global fit: about 0, p-value 1.
+gof_obs_check() {   # <name> <log> <minimum observed chi2>
+    local v
+    v=$(grep -a "chi (data, physics pinned at the tested point):" "$2" 2>/dev/null | tail -n 1 | sed 's/.*: *//' | awk '{print $1}')
+    if [ -n "$v" ] && awk -v v="$v" -v m="$3" 'BEGIN{exit !(v+0 > m+0)}'; then
+        note "PASS  $1  (observed chi2 $v > $3)"; PASS=$((PASS+1))
+    else
+        note "FAIL  $1  (observed chi2 '${v:-missing}' not > $3)"; FAIL=$((FAIL+1))
+    fi
+}
+run_test t87agof --use-fake-data -i dmsq 1 sinsq2thme 0.03 fc --gof --fc-point dmsq 0.01 sinsq2thme 1e-10 -u 2
+gof_obs_check t87bgofobs logs/t87agof.log 1
+
 note "----------------------------------------------------------------------"
 note "RESULT: $PASS passed, $FAIL failed  (outputs in $RUNDIR)"
 exit "$FAIL"
