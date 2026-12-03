@@ -391,9 +391,9 @@ static std::unique_ptr<PROmodel> construct_model(const std::string &name, const 
     // Sine-kernel family (SBL_2flav_*, SBL_3+1_* and their _NC variants):
     // recipe-driven, all evaluated by PROsineModel. See PROmodelSine.h.
     if(const SineModelRecipe *recipe = find_sine_recipe(name)) {
-        return std::unique_ptr<PROmodel>(new PROsineModel(prop, config.m_model_parameter_map, *recipe));
+        return std::unique_ptr<PROmodel>(new PROsineModel(prop, config.m_model_parameter_map, *recipe, config.m_model_options));
     }
-    log<LOG_ERROR>(L"%1% || Unrecognized model name %2%. Valid tags (regime_model_parameterization(_NC); legacy pre-v3.1 names are auto-mapped): null, template, SBL_2flav_(numudis,nueapp,nuedis), SBL_2flav_(numudis,nudis)_NC, SBL_3+1_(Usq,angles,sinsq2thee,sinsq2thmumu,sinsq2thmue) and their _NC versions, SBL_3+1+decay_(invis,vis1,vis2), SBL_3+2_Usq, LBL_3nu-matter_angles, LBL_3nu-vacuum_angles, LBL_3+1-vacuum_angles. Terminating.") % __func__ % name.c_str();
+    log<LOG_ERROR>(L"%1% || Unrecognized model name %2%. Valid tags (regime_model_parameterization(_NC); legacy pre-v3.1 names are auto-mapped): null, template, SBL_2flav_(numudis,nueapp,nuedis), SBL_2flav_(numudis,nudis)_NC, SBL_3+1_(Usq,angles,sinsq2thee,sinsq2thmumu,sinsq2thmue) and their _NC versions, SBL_3+1_nueeff, SBL_3+1+decay_(invis,vis1,vis2), SBL_3+2_Usq, LBL_3nu-matter_angles, LBL_3nu-vacuum_angles, LBL_3+1-vacuum_angles. Terminating.") % __func__ % name.c_str();
     exit(EXIT_FAILURE);
 }
 
@@ -401,11 +401,19 @@ std::unique_ptr<PROmodel> get_model_from_string(const PROconfig& config, const P
     std::string name = canonicalize_model_tag(config.m_model_tag);
 
     if(!config.m_model_options.empty() && name.rfind("LBL_", 0) != 0) {
+        // Sine-kernel recipes may declare their own options (e.g. SBL_3+1_nueeff).
+        const SineModelRecipe *recipe = find_sine_recipe(name);
         std::string keys;
-        for(const auto &kv : config.m_model_options) keys += (keys.empty() ? "" : ", ") + kv.first;
-        log<LOG_ERROR>(L"%1% || <model> options [%2%] are only supported by the LBL_* models, but the model tag is '%3%'. Terminating.")
-            % __func__ % keys.c_str() % name.c_str();
-        exit(EXIT_FAILURE);
+        for(const auto &kv : config.m_model_options) {
+            bool ok = false;
+            if(recipe) for(const auto &o : recipe->options) ok = ok || kv.first == o.first;
+            if(!ok) keys += (keys.empty() ? "" : ", ") + kv.first;
+        }
+        if(!keys.empty()) {
+            log<LOG_ERROR>(L"%1% || <model> options [%2%] are not supported by model tag '%3%' (baseline, density, electron_fraction, n_newton, bin_average: LBL_* models; amp_ratio, amp_linthresh: SBL_3+1_nueeff). Terminating.")
+                % __func__ % keys.c_str() % name.c_str();
+            exit(EXIT_FAILURE);
+        }
     }
 
     if(name != "template") {
