@@ -44,6 +44,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -96,6 +97,10 @@ namespace PROmesh {
         int   dense_nx       = 60;        ///< Dense reconstruction columns (x).
         int   dense_ny       = 60;        ///< Dense reconstruction rows (y).
         std::vector<Eigen::VectorXf> initial_seed_points; ///< Warm-start seeds for initial-level points (e.g., global-fit freq_seed_points).
+        /// χ² of the caller's global best fit, when there is one. The running minimum starts here, so
+        /// Δχ² and the contour targets are measured from the true minimum even when no mesh point
+        /// lands in the best-fit valley. +inf: the mesh's own minimum.
+        float global_min_chi2 = std::numeric_limits<float>::infinity();
     };
 
     /// Output bundle from run_amr.
@@ -109,7 +114,8 @@ namespace PROmesh {
         int              max_levels = 0;              ///< AMR refinement depth actually used (clamped opts.max_levels). finest_nx = initial_nx << max_levels.
         float            x_lo = 0.0f, x_hi = 0.0f;    ///< Scan bounds in transformed (log/lin) space, as passed to run_amr.
         float            y_lo = 0.0f, y_hi = 0.0f;
-        float            min_chi2 = 0.0f;             ///< Global min χ² seen across all evaluations (NOT offset).
+        float            min_chi2 = 0.0f;             ///< The Δχ² baseline: the smallest of opts.global_min_chi2 and every evaluation (NOT offset).
+        float            mesh_min_chi2 = 0.0f;        ///< Smallest χ² over the mesh points alone.
         Eigen::MatrixXf  reconstructed_dense;         ///< Bilinearly interpolated (dense_ny × dense_nx) Δχ² matrix; empty when produce_dense is false. Δχ² (offset by min_chi2).
         int              total_fits  = 0;             ///< Number of EvalFn calls dispatched.
         int              fits_by_level[8] = {0,0,0,0,0,0,0,0}; ///< Per-level fit count for diagnostics (truncated at 8 levels).

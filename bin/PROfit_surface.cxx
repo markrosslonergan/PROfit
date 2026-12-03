@@ -97,7 +97,7 @@ void run_surface(float &global_fit_chi2, Eigen::VectorXf &global_fit_result, con
             PROmesh::AMRResult amr_result = surface.FillSurfaceAMR(
                 scanFitConfig,
                 options.final_output_tag+"_surface_amr.txt",
-                myseed, options.nthread,
+                myseed, global_fit_chi2, options.nthread,
                 surface_seeds,
                 opts);
             // Mesh visualisation: cells coloured by refinement level + the

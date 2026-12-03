@@ -353,6 +353,13 @@ channel, **in order**. `<friend>` trees carry the systematic weight branches
 `incl_systematics="false"` (the cosmics here) get no systematic variations
 at all.
 
+`additional_weight` is another name for `weight_1`, and a branch can carry
+more: `weight_2`, `weight_3`, … are multiplied in. A systematic (or a
+`<DetVarSection>`) can then use only some of them with
+`include_only_weights="1,3"` (counted from 1), for example to keep a
+correction weight out of that systematic's universes. This replaces the old
+`<WeightMaps>` block, which is now refused at XML parse.
+
 Three MCFile details worth knowing: `filename` can be a single ROOT file, a
 **TChain wildcard** (any name containing `.root` is handed to `TChain::Add`,
 which expands the glob itself — a pattern matching no files is a fatal error),
@@ -1713,6 +1720,12 @@ contours — typically a **6-8× wall-time win** at equivalent contour quality.
 The scan writes `TUT_surfamr_surface_amr.txt` (same column format, one row
 per evaluated mesh point) alongside the usual `_surf.root` / `_surface.pdf`,
 plus a `TUT_surfamr_amr_mesh.pdf` mesh diagnostic.
+
+Δχ² is measured from the global best fit that `surface` runs first, exactly as
+on the dense grid, so a coarse mesh that never lands in the best-fit valley
+still gives the right contours. If a mesh point beats the global fit, the lower
+value is used and a warning says so. The `# delta_chi2 baseline` line of
+`_surface_amr.txt` records both numbers.
 
 <img src="figures/TUT_surfamr_surface.png" width="600"/>
 
