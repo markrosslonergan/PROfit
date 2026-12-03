@@ -2067,8 +2067,60 @@ namespace PROfit {
         RegisterCovarianceSplines(DecomposeCovarianceForSplines(std::move(frac_cov), syst), syst, prior, knob_lo, knob_hi);
     }
 
-    PROsyst::CovSplineDecomp PROsyst::DecomposeCovarianceForSplines(Eigen::MatrixXf frac_cov, const SystStruct& syst) const {
+    PROsyst::CovSplineDecomp PROsyst::DecomposeCovariance(Eigen::MatrixXf frac_cov, int num_decomp_knobs, bool build_residual) {
         CovSplineDecomp d;
+        d.pre_symm_asymmetry = (frac_cov - frac_cov.transpose()).norm();
+        frac_cov = 0.5f * (frac_cov + frac_cov.transpose());
+        const int nbins = (int)frac_cov.rows();
+
+        Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> solver(frac_cov.cast<double>());
+        if(solver.info() != Eigen::Success) throw std::runtime_error("eigendecomposition failed");
+        const Eigen::VectorXd &evals = solver.eigenvalues();  // ascending
+        Eigen::MatrixXd evecs = solver.eigenvectors();
+        // An eigenvector's sign is arbitrary: fix it, so a knob's direction does not depend on the solver.
+        for(int k = 0; k < nbins; ++k) {
+            Eigen::Index imax = 0;
+            evecs.col(k).cwiseAbs().maxCoeff(&imax);
+            if(evecs(imax, k) < 0.0) evecs.col(k) = -evecs.col(k);
+        }
+
+        const double lmax = nbins > 0 ? std::max(evals(nbins - 1), 0.0) : 0.0;
+        // The input is stored in float, so anything below nbins * eps_float of the largest
+        // eigenvalue can be rounding noise and never becomes a knob.
+        const double knob_tol = std::max(kKnobRelTol, nbins * (double)std::numeric_limits<float>::epsilon()) * lmax;
+        int n_eligible = 0;
+        while(n_eligible < nbins && evals(nbins - 1 - n_eligible) > knob_tol) ++n_eligible;
+        const int K = (num_decomp_knobs > 0 && num_decomp_knobs < n_eligible) ? num_decomp_knobs : n_eligible;
+
+        for(int i = nbins - 1; i >= 0; --i) {
+            const double lambda = evals(i);
+            if(nbins - 1 - i < K) { d.kept.push_back(i); d.trace_kept += lambda; }
+            else if(lambda > 0.0) { d.residual.push_back(i); d.trace_residual += lambda; }
+            else d.noise -= lambda;
+        }
+        d.trace = d.trace_kept + d.trace_residual;
+        // Modes that could have been knobs are real. A residual made only of smaller modes is kept
+        // unless it is no larger than the noise the negative eigenvalues measure.
+        const double noise_floor = 10.0 * d.noise + nbins * std::numeric_limits<double>::epsilon() * lmax;
+        d.residual_significant = !d.residual.empty() && (K < n_eligible || d.trace_residual > noise_floor);
+
+        if(build_residual && d.residual_significant) {
+            Eigen::MatrixXd vr(nbins, (Eigen::Index)d.residual.size());
+            Eigen::VectorXd lr((Eigen::Index)d.residual.size());
+            for(size_t m = 0; m < d.residual.size(); ++m) {
+                vr.col((Eigen::Index)m) = evecs.col(d.residual[m]);
+                lr((Eigen::Index)m) = evals(d.residual[m]);
+            }
+            const Eigen::MatrixXd r = vr * lr.asDiagonal() * vr.transpose();
+            d.residual_cov = (0.5 * (r + r.transpose())).cast<float>();
+        }
+        d.eigvals = evals.cast<float>();
+        d.eigvecs = evecs.cast<float>();
+        d.frac_cov = std::move(frac_cov);
+        return d;
+    }
+
+    PROsyst::CovSplineDecomp PROsyst::DecomposeCovarianceForSplines(Eigen::MatrixXf frac_cov, const SystStruct& syst) const {
         if(shape_only && shape_blocks.count(syst.binning < 0 ? other_index : syst.binning)) {
             // Shape-only: decompose the per-channel SHAPE part of the matrix, taken about the
             // physical null prediction, so no knob is spent on (or left free along) a pure
@@ -2076,53 +2128,21 @@ namespace PROfit {
             const Eigen::MatrixXf R = ShapeProjector(shapeBlocksFor(syst), shapeNominalFor(syst));
             frac_cov = R * frac_cov * R.transpose();
         }
-        // Capture pre-symmetrization asymmetry as a sanity number for debug plots.
-        d.pre_symm_asymmetry = (frac_cov - frac_cov.transpose()).norm();
-        // symmetrize to kill any float-asymmetry before eigendecomposition
-        frac_cov = 0.5f * (frac_cov + frac_cov.transpose());
-
-        Eigen::SelfAdjointEigenSolver<Eigen::MatrixXf> solver(frac_cov);
-        if(solver.info() != Eigen::Success) {
+        // The residual is registered only when this PROsyst's binning matches the systematic's,
+        // mirroring external_covariance: covmat entries are summed assuming a common dimension,
+        // while the splines stay binning-tagged and are safe across variables.
+        const bool want_residual = syst.include_resid_cov && other_index == syst.binning;
+        CovSplineDecomp d;
+        try {
+            d = DecomposeCovariance(std::move(frac_cov), syst.num_decomp_knobs, want_residual);
+        } catch(const std::exception &) {
             log<LOG_ERROR>(L"%1% || Eigendecomposition failed for covariance_to_spline systematic %2%") % __func__ % syst.systname.c_str();
             exit(EXIT_FAILURE);
         }
-        d.eigvals = solver.eigenvalues();  // ascending
-        d.eigvecs = solver.eigenvectors(); // columns
-
-        const int nbins = frac_cov.rows();
-        // List strictly-positive eigenvalues in descending order (near-zero/negative are noise).
-        const float tol = 10.0f * Eigen::NumTraits<float>::dummy_precision();
-        std::vector<int> positive_indices; // indices into eigvals, descending eigenvalue
-        for(int i = nbins - 1; i >= 0; --i) {
-            if(d.eigvals(i) > tol) positive_indices.push_back(i);
-        }
-        const int n_pos = static_cast<int>(positive_indices.size());
-        int K = n_pos;
-        if(syst.num_decomp_knobs > 0 && syst.num_decomp_knobs < n_pos) {
-            K = syst.num_decomp_knobs;
-        }
-        // Top-K positive eigenpairs become spline knobs; the remaining positive eigenpairs
-        // (if any, and if requested) are folded into a residual covariance.
-        d.kept.assign(positive_indices.begin(), positive_indices.begin() + K);
-        d.residual.assign(positive_indices.begin() + K, positive_indices.end());
-
-        // Fold the un-kept (smaller) positive eigenpairs into a residual covariance so the
-        // rank-K truncation does not throw away variance. Default on; disabled with
-        // include_resid_cov="false" in the XML.
-        // Only register the matrix when this PROsyst's binning matches the systematic's binning,
-        // mirroring external_covariance: covmat entries are summed assuming a common dimension,
-        // while the splines stay binning-tagged and are safe across variables.
-        if(syst.include_resid_cov && !d.residual.empty() && other_index == syst.binning) {
-            d.residual_cov = Eigen::MatrixXf::Zero(nbins, nbins);
-            for(int idx : d.residual) {
-                const float lambda = d.eigvals(idx);
-                const Eigen::VectorXf vec = d.eigvecs.col(idx);
-                d.residual_cov.noalias() += lambda * (vec * vec.transpose());
-            }
+        if(d.residual_cov.size() > 0) {
             toFiniteMatrix(d.residual_cov);
             d.residual_corr = GenerateCorrMatrix(d.residual_cov);
         }
-        d.frac_cov = std::move(frac_cov);
         return d;
     }
 
@@ -2138,8 +2158,11 @@ namespace PROfit {
         const std::vector<int> &kept_indices = d.kept;
         const std::vector<int> &residual_indices = d.residual;
 
-        log<LOG_INFO>(L"%1% || covariance_to_spline %2%: keeping %3% of %4% eigenvectors as splines (largest eigenvalue=%5%, smallest kept=%6%), %7% residual mode(s)")
-            % __func__ % syst.systname.c_str() % K % nbins % eigvals(nbins - 1) % eigvals(kept_indices[K - 1]) % static_cast<int>(residual_indices.size());
+        // Where the variance of this systematic goes: knobs, the smaller modes, and rounding noise.
+        const double percent = d.trace > 0.0 ? 100.0 / d.trace : 0.0;
+        log<LOG_INFO>(L"%1% || covariance_to_spline %2%: %3% knob(s) of %4% bins carry %5%%% of the variance (largest eigenvalue %6%, smallest knob %7%); %8% smaller mode(s) carry %9%%%; rounding noise %10%%%.")
+            % __func__ % syst.systname.c_str() % K % nbins % (d.trace_kept * percent) % eigvals(nbins - 1) % eigvals(kept_indices[K - 1])
+            % static_cast<int>(residual_indices.size()) % (d.trace_residual * percent) % (d.noise * percent);
 
         // Knob range and knots. Gaussian (covariance_to_spline): the historical unit knots at
         // -3..2 with box [-3, 3]. Uniform (covariance_to_spline_uniform): the knob floats freely
@@ -2215,7 +2238,7 @@ namespace PROfit {
             ++n_splines;
         }
 
-        if(syst.include_resid_cov && !residual_indices.empty() && other_index == syst.binning) {
+        if(d.residual_cov.size() > 0) {
             const std::string resid_name = syst.systname + "_resid_cov";
             syst_map[resid_name] = {covmat.size(), SystType::Covariance};
             covmat.push_back(d.residual_cov);
@@ -2231,9 +2254,12 @@ namespace PROfit {
             log<LOG_INFO>(L"%1% || covariance_to_spline %2%: retained %3% residual mode(s) as covariance %4%")
                 % __func__ % syst.systname.c_str() % dbg.n_residual_modes % resid_name.c_str();
         } else if(!residual_indices.empty()) {
-            if(!syst.include_resid_cov) {
-                log<LOG_INFO>(L"%1% || covariance_to_spline %2%: dropping %3% residual mode(s) (include_resid_cov=false)")
+            if(!d.residual_significant) {
+                log<LOG_INFO>(L"%1% || covariance_to_spline %2%: the %3% smaller mode(s) are no larger than the input's rounding noise and are left out.")
                     % __func__ % syst.systname.c_str() % static_cast<int>(residual_indices.size());
+            } else if(!syst.include_resid_cov) {
+                log<LOG_WARNING>(L"%1% || covariance_to_spline %2%: the residual is not kept (include_resid_cov=\"false\" / --projector-drop-residual), dropping %3% mode(s) that carry %4%%% of this systematic's variance.")
+                    % __func__ % syst.systname.c_str() % static_cast<int>(residual_indices.size()) % (d.trace_residual * percent);
             } else {
                 log<LOG_INFO>(L"%1% || covariance_to_spline %2%: residual covariance not registered for binning %3% (built only at the systematic's binning %4%)")
                     % __func__ % syst.systname.c_str() % other_index % syst.binning;

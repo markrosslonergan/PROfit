@@ -714,6 +714,22 @@ void prior_sampler_check(const PROconfig &config, const std::vector<PROsyst> &va
     }
 }
 
+void norm_binning_check(const PROconfig &config, const PROsyst &systs) {
+    // A norm's response is built per variable, and an event outside a variable's range goes into
+    // that variable's copy unshifted. Binned in the fit variable, every event the fit uses is
+    // shifted; binned elsewhere, the out-of-range events dilute the response.
+    std::string names;
+    for(size_t i = 0; i < systs.GetNSplines(); ++i) {
+        const auto type = config.m_mcgen_variation_type_map.find(systs.spline_names[i]);
+        if(type == config.m_mcgen_variation_type_map.end() || type->second != "norm") continue;
+        if((size_t)systs.spline_binnings[i] == config.i_prime) continue;
+        names += (names.empty() ? "" : ", ") + systs.spline_names[i] + " (variable " + std::to_string(systs.spline_binnings[i]) + ")";
+    }
+    if(names.empty()) return;
+    log<LOG_WARNING>(L"%1% || Norm systematic(s) not binned in the fit variable (variable %2%): %3%. Events outside the fit variable's range dilute such a norm, so it acts weaker than declared. Bin every norm in the variable being fitted (binning=\"reco\" at process time, or re-run process after changing the fit variable).")
+        % __func__ % config.i_prime % names.c_str();
+}
+
 void stat_overlap_check(const PROpt &options, const PROpeller &prop, const PROmodel &model, const PROdata &data, bool use_real_data) {
     const bool mc_overlap = (bool)prop.overlap;
     if(!mc_overlap && !data.has_overlap) return;

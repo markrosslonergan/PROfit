@@ -1032,6 +1032,72 @@ gof_obs_check() {   # <name> <log> <minimum observed chi2>
 run_test t87agof --use-fake-data -i dmsq 1 sinsq2thme 0.03 fc --gof --fc-point dmsq 0.01 sinsq2thme 1e-10 -u 2
 gof_obs_check t87bgofobs logs/t87agof.log 1
 
+# --- 25. covariance_to_spline: knobs + residual reproduce the covariance ---------
+# PROsyst::DecomposeCovariance on synthetic matrices and on this run's own summed
+# covariance: whatever the knob count, knobs + residual must give back the input, a
+# small-but-real residual must be kept, and a rounding-noise one must not.
+tag_check() {   # <name> <log> <TAG> <expected PASS lines>
+    local npass nfail
+    npass=$(grep -a -c "\[$3\] case=.* PASS" "$2" 2>/dev/null || true)
+    nfail=$(grep -a -c "\[$3\] case=.* FAIL" "$2" 2>/dev/null || true)
+    if [ "$npass" = "$4" ] && [ "$nfail" = 0 ]; then
+        note "PASS  $1  ($npass [$3] checks)"; PASS=$((PASS+1))
+    else
+        note "FAIL  $1  ($npass PASS / $nfail FAIL [$3] lines, want $4 / 0)"; FAIL=$((FAIL+1))
+    fi
+}
+run_test t88acov2spline -l logs/t88acov2spline.full.log -w 3 --use-fake-data scale-test --tests cov2spline -N 100
+tag_check t88bcov2splineok logs/t88acov2spline.full.log COV2SPLINE 7
+# A PROjector pre-fit capped at 2 knobs keeps the rest as a residual covariance.
+run_test t88cpjcap -l logs/t88cpjcap.full.log -w 3 --use-fake-data --projector-prefit "_ND_" --projector-knobs 2 global
+grep_check t88dpjcapresid logs/t88cpjcap.full.log "retained .* residual mode(s) as covariance PROjector_cov_resid_cov" "the modes beyond the 2 knobs stay as a residual covariance"
+# End to end: the five covariance systematics kept as covariances, or each split into
+# 2 knobs + residual (own tag and process: the type is baked into the caches). On the
+# same fluctuated data, with M fixed and physics pinned, the two chi^2 must agree up
+# to the knobs' non-linear response (0.05 of 71 when written).
+chi2_close_check() {   # <name> <global_fit.txt A> <global_fit.txt B> <max |difference|>
+    local a b
+    a=$(sed -n '1s/.*chi2 = \([-+0-9.eE]*\).*/\1/p' "$2" 2>/dev/null)
+    b=$(sed -n '1s/.*chi2 = \([-+0-9.eE]*\).*/\1/p' "$3" 2>/dev/null)
+    if [ -n "$a" ] && [ -n "$b" ] && awk -v a="$a" -v b="$b" -v m="$4" 'BEGIN{d=a-b; if(d<0)d=-d; exit !(d < m && a > 1)}'; then
+        note "PASS  $1  (chi2 $a vs $b, within $4)"; PASS=$((PASS+1))
+    else
+        note "FAIL  $1  (chi2 '${a:-missing}' vs '${b:-missing}', want within $4)"; FAIL=$((FAIL+1))
+    fi
+}
+SAVED_COMMON=("${COMMON[@]}")
+C2S_FIT=(--use-fake-data --poisson-throw --fixed-cov --syst-only --syst-list RPA_CCQE NormCCMEC CoulombCCQE MaCCRES MvCCRES global)
+run_test t88ecovfit "${C2S_FIT[@]}"
+sed 's/type="covariance"/type="covariance_to_spline" num_decomp_knobs="2"/' local_test.xml > local_c2s.xml
+COMMON=(-x local_c2s.xml -t "${TAG}c2s" -n 1 -v 2 --seed 405 --preset fast)
+run_test t88fc2sprocess process
+run_test t88gc2sfit "${C2S_FIT[@]}"
+chi2_close_check t88hc2sclosure "${TAG}_t88ecovfit_global_fit.txt" "${TAG}c2s_t88gc2sfit_global_fit.txt" 0.2
+COMMON=("${SAVED_COMMON[@]}")
+
+# --- 26. <bins2D> must be written before <bins> ----------------------------------
+# Variables are numbered with every <bins2D> first; an XML written in another order
+# would make variable_index= / binning="varN" / --fit-variable point elsewhere.
+awk '/<bins /&&!done{print; print "        <bins2D unit=\"x;y\" edgesx=\"0 1 2\" edgesy=\"0 1\"/>"; done=1; next}1' local_test.xml > local_bins2d_late.xml
+COMMON=(-x local_bins2d_late.xml -t "$TAG" -n 1 -v 2 --seed 405 --preset fast)
+expect_fail t89abins2dorder --use-fake-data global
+grep_check t89bbins2dmsg logs/t89abins2dorder.log "is written after a <bins>" "refused for the <bins2D> order, with the reason"
+COMMON=("${SAVED_COMMON[@]}")
+
+# --- 27. Norm systematics not binned in the fit variable are flagged ---------------
+# The norms were binned in variable 0 at process time; fitting variable 2 must warn,
+# the default fit must not.
+grep_absent_check() {   # <name> <file> <pattern> <description>
+    if [ -f "$2" ] && ! grep -q -- "$3" "$2"; then
+        note "PASS  $1  ($4)"; PASS=$((PASS+1))
+    else
+        note "FAIL  $1  (unexpected or unreadable: $4)"; FAIL=$((FAIL+1))
+    fi
+}
+run_test t90anormfitvar --use-fake-data --fit-variable 2 global
+grep_check t90bnormwarn logs/t90anormfitvar.log "not binned in the fit variable" "warns when the norms are binned in another variable"
+grep_absent_check t90cnormquiet logs/t01global.log "not binned in the fit variable" "no warning when the norms are binned in the fit variable"
+
 note "----------------------------------------------------------------------"
 note "RESULT: $PASS passed, $FAIL failed  (outputs in $RUNDIR)"
 exit "$FAIL"
