@@ -1732,7 +1732,7 @@ Feldman-Cousins pseudo-experiments.
 Usage: PROfit fc [OPTIONS]
 Options:
   -u,--universes UINT [1000]  Number of Feldman Cousins universes to throw
-  --gof                       Get GOF pvalue
+  --gof                       Goodness-of-fit p-value of the tested point
   --pval                      Get FC pvalue
   --reuse                     Recompute the p-values from an existing
                               <tag>_<out>_FC.root instead of throwing universes
@@ -1752,6 +1752,14 @@ distribution of `Δχ² = χ²(fixed) - χ²(free)` is your empirical
 critical-value distribution at that point. The log prints its 68.3/90/95.4%
 quantiles; `--pval` compares the data's own Δχ² at the tested point against
 them.
+
+`--gof` asks a different question: is the data compatible with the tested
+point at all? It runs only the fit at the tested point (physics pinned,
+nuisances fitted), for every universe and for the data, and reports the
+fraction of universes with a larger χ². The tested point is one you chose
+beforehand: no oscillation unless `-i` or `--fc-point` says otherwise. If you
+set it to the data's own best fit the p-value comes out too high, by roughly
+the number of physics parameters in χ², because the universes are not refitted.
 
 ```bash
 PROfit -x tutorial.xml -t TUT -o fc1 --seed 405 -n 8 \

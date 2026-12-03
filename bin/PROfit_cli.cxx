@@ -222,7 +222,7 @@ PROpt::PROpt(int argc, char **argv) {
         //PROfc, Feldmand-Cousins
         profc_command = app.add_subcommand("fc", "Run Feldman-Cousins for this injected signal");
         profc_command->add_option("-u,--universes", nuniv, "Number of Feldman Cousins universes to throw")->default_val(1000);
-        profc_command->add_flag("--gof", gof_pvalue, "Get GOF pvalue");
+        profc_command->add_flag("--gof", gof_pvalue, "Goodness-of-fit p-value of the tested point (-i / --fc-point; no oscillation by default): the chi^2 with physics pinned there and the nuisances fitted, for the data and for every toy.");
         profc_command->add_flag("--reuse", reuse_dist, "Reuse existing <tag>_<out>_FC.root file for pvalue calculation instead of throwing new universes.");
         profc_command->add_flag("--pval", pvalue, "Get FC pvalue")->excludes("--gof");
 

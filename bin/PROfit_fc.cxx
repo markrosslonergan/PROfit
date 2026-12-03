@@ -351,8 +351,8 @@ void run_fc(const PROconfig &config, const PROpeller &prop, PROmetric &metric, c
     if(nphys > 2 && !profiled)
         log<LOG_INFO>(L"%1% || %2% physics parameters are all pinned in the constrained fit: this tests the full %2%D point (--profile-params profiles some of them).") % __func__ % nphys;
 
-    float global_chi2 = 0, null_chi2 = 0;
-    if(options.gof_pvalue || options.pvalue) {
+    float global_chi2 = 0, null_chi2 = 0, gof_chi2 = 0;
+    if(options.pvalue) {
         // Nominal Fit with all parameters
         GlobalFitOptions opt = GlobalFitOptions::Default;
         if(options.progress_bar) opt |= GlobalFitOptions::Progress;
@@ -382,6 +382,10 @@ void run_fc(const PROconfig &config, const PROpeller &prop, PROmetric &metric, c
         GlobalFitResult fitres = run_global_fit(config, prop, data, metric, fub, flb, fitConfig, seed, cv, ffixed, opt);
         return {fitres.chi2, Eigen::VectorXf(fitres.fitter.best_fit.head(nphys))};
     };
+
+    // --gof: the observed statistic is the toys' own, the nuisance-only fit with every physics
+    // parameter pinned at the tested point (--gof excludes --profile-params).
+    if(options.gof_pvalue) gof_chi2 = conditional_fit(false).first;
 
     // Toy truth of the physics: the tested point, with profiled parameters at
     // the -i value (inject) or at their conditional best fit to the data
@@ -539,8 +543,8 @@ void run_fc(const PROconfig &config, const PROpeller &prop, PROmetric &metric, c
         % flattened_dchi2s[0.954*flattened_dchi2s.size()];
     if(options.gof_pvalue) {
         log<LOG_ERROR>(L"%1% || All: %2% ") % __func__ % flattened_syst_chi2;
-        log<LOG_ERROR>(L"%1% || chi: %2% ") % __func__ % global_chi2;
-        auto it = std::lower_bound(flattened_syst_chi2.begin(), flattened_syst_chi2.end(), global_chi2);
+        log<LOG_ERROR>(L"%1% || chi (data, physics pinned at the tested point): %2% ") % __func__ % gof_chi2;
+        auto it = std::lower_bound(flattened_syst_chi2.begin(), flattened_syst_chi2.end(), gof_chi2);
         size_t index =  std::distance(flattened_syst_chi2.begin(),it);
         size_t count_above = flattened_syst_chi2.size()-index;
         float pval = (float)count_above/(float)nuniv;
