@@ -219,11 +219,15 @@ namespace PROfit {
              * (xphys, yphys, χ²) row per evaluated point), polyline contours are returned for
              * each level in `opts.contour_levels`, and the optional bilinear-reconstructed
              * dense matrix is copied into `surface(nbinsx, nbinsy)` for plot-compat.
+             * @param min_chi  χ² of the global best fit: Δχ² is measured from it, or from a mesh
+             *                 point that beats it (warned), exactly as FillSurface does. A
+             *                 non-finite value falls back to the mesh's own minimum.
              */
             PROmesh::AMRResult FillSurfaceAMR(
                 const PROfitterConfig &fitconfig,
                 std::string filename,
                 PROseed &proseed,
+                float min_chi,
                 int nthreads,
                 const std::vector<Eigen::VectorXf> &caller_seeds = {},
                 const PROmesh::AMROptions &opts = {});

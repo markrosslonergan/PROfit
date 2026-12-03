@@ -2149,79 +2149,14 @@ int PROconfig::LoadFromXML(const std::string &filename){
     }
 
 
-    //weightMaps
-    if(!pWeiMaps){
-        log<LOG_DEBUG>(L"%1% || WeightMaps not set, all weights for all variations are 1 (individual branch weights still apply)") % __func__  ;
-    }else{
-        while(pWeiMaps){
-
-
-            tinyxml2::XMLElement *pVariation;
-            pVariation = pWeiMaps->FirstChildElement("variation");
-
-            while(pVariation){
-
-
-                //check for known attributes
-                const std::vector<std::string> expected_attrs = {"pattern", "weight_formula", "use", "mode"};
-                for (const tinyxml2::XMLAttribute* attr = pVariation->FirstAttribute(); attr; attr = attr->Next()) {
-                    std::string name = attr->Name();
-                    if (std::find(expected_attrs.begin(), expected_attrs.end(), name) == expected_attrs.end()) {
-                        log<LOG_ERROR>(L"%1% || ERROR! Attribute [%2%] in the <variation> element is not expected.") % __func__ % name.c_str()  ;
-                        log<LOG_ERROR>(L"%1% || -- Check spelling: allowed attributes are %2%") % __func__ % expected_attrs ;
-                        throw std::invalid_argument(std::string("<variation> attribute not allowed : ") + name);
-                    }
-                }
-
-                const char* w_pattern = pVariation->Attribute("pattern");
-                const char* w_formula = pVariation->Attribute("weight_formula");
-                const char* w_use = pVariation->Attribute("use");
-                const char* w_mode = pVariation->Attribute("mode");
-
-                if(w_pattern== NULL){
-                    log<LOG_ERROR>(L"%1% || ERROR! No pattern passed for this variation in WeightMaps. @ line %2% in %3% ") % __func__ % __LINE__  % __FILE__;
-                    log<LOG_ERROR>(L"Terminating.");
-                    exit(EXIT_FAILURE);
-                }else{
-                    log<LOG_DEBUG>(L"%1% || Loading WeightMaps Variation Pattern: %2%") %__func__ % w_pattern;
-                    m_mcgen_weightmaps_patterns.push_back(std::string(w_pattern));
-                }
-
-
-                if(w_formula== NULL){
-                    log<LOG_WARNING>(L"%1% || Warning, No formula passed for this variation in WeightMaps. Setting to 1. Make sure this is wanted behaviour.") %__func__ ;
-                    m_mcgen_weightmaps_formulas.push_back("1");
-                }else{
-                    log<LOG_DEBUG>(L"%1% || Loading WeightMaps Variation Formula: %2%") %__func__ % w_formula;
-                    m_mcgen_weightmaps_formulas.push_back(std::string(w_formula));
-                }
-
-                if(w_use== NULL || std::string(w_use) == "true"){
-                    m_mcgen_weightmaps_uses.push_back(true);
-                }else{
-                    m_mcgen_weightmaps_uses.push_back(false);
-                }
-
-                if(w_mode== NULL){
-                    log<LOG_WARNING>(L"%1% || Warning, No mode passed for this variaiton in  WeightMaps. Assuming default multisim.  Make sure this is wanted behaviour.") %__func__ ;
-                    m_mcgen_weightmaps_mode.push_back("multisim");
-                }else{
-
-                    std::string mode = std::string(w_mode);
-                    if(mode=="multisim" || mode=="minmax"){
-                        m_mcgen_weightmaps_mode.push_back(mode);
-                    }else{
-                        log<LOG_ERROR>(L"%1% || ERROR! The mode passed in is %4% but only allowed is multisim or minmax. @ line %2% in %3% ") % __func__ % __LINE__  % __FILE__ % w_mode;
-                        log<LOG_ERROR>(L"Terminating.");
-                        exit(EXIT_FAILURE);
-                    }
-                }
-
-                pVariation = pVariation->NextSiblingElement("variation");
-            }
-
-            pWeiMaps=pWeiMaps->NextSiblingElement("WeightMaps");
-        }
+    // <WeightMaps> is gone: it parsed, but its weights were never applied. Per-event weights are
+    // weight_1, weight_2, ... on a <branch>, and include_only_weights= picks which of them a
+    // systematic (or a DetVarSection) uses.
+    if(pWeiMaps) {
+        const std::string msg = "<WeightMaps> is no longer supported. Put per-event weights on the <branch> as weight_1, weight_2, ... "
+                                "and choose which of them a systematic uses with include_only_weights=\"1,3\" on that systematic (or on a DetVarSection).";
+        log<LOG_ERROR>(L"%1% || %2%") % __func__ % msg.c_str();
+        throw std::invalid_argument(msg);
     }
 
 

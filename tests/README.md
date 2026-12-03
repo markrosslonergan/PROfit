@@ -75,6 +75,8 @@ short, seeded (`--seed 405 -n 1 --preset fast fast`) instance of each workflow:
 | t88 | Covariance to splines. `scale-test --tests cov2spline`: 7 `[COV2SPLINE]` cases on synthetic matrices and on the run's own covariance, where knobs + residual must reproduce the input, a small-but-real residual must be kept and a rounding-noise one must not. A PROjector pre-fit capped at 2 knobs must keep the rest as `PROjector_cov_resid_cov`. End to end (own tag + process, the type is baked into the caches): the five GENIE covariances as covariances vs 2 knobs + residual each, on the same fluctuated data with `--fixed-cov --syst-only`; the two χ² must agree within 0.2 (71.10 vs 71.05 when written) |
 | t89 | A `<bins2D>` written after a `<bins>` in a channel is refused at XML parse, with the reason in the log |
 | t90 | Norm systematics binned in another variable than the one fitted: `--fit-variable 2` must warn, the default fit must not |
+| t91 | `surface --surface-amr` on fluctuated data with a coarse mesh: the Δχ² baseline written to `_surface_amr.txt` must not exceed the global-fit χ² (before 2026-12-03 it was the mesh's own minimum, 55.005 against a global fit of 54.193 here) |
+| t92 | A `<WeightMaps>` block is refused at XML parse, with a message naming its replacement (`weight_N` on a `<branch>`, `include_only_weights=` on a systematic) |
 
 Outputs land in `tests/runs/<TAG>/` with per-test logs in `logs/` and a
 PASS/FAIL `summary.txt`. Exit code = number of failures.

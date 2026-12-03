@@ -1098,6 +1098,32 @@ run_test t90anormfitvar --use-fake-data --fit-variable 2 global
 grep_check t90bnormwarn logs/t90anormfitvar.log "not binned in the fit variable" "warns when the norms are binned in another variable"
 grep_absent_check t90cnormquiet logs/t01global.log "not binned in the fit variable" "no warning when the norms are binned in the fit variable"
 
+# --- 28. surface --surface-amr measures delta chi^2 from the global fit -------------
+# Fluctuated data on a coarse mesh: no mesh point lands in the best-fit valley, so the
+# mesh's own minimum is above the global fit (55.005 vs 54.193 when written). The
+# baseline in _surface_amr.txt must not exceed the global fit chi^2.
+amr_baseline_check() {   # <name> <_surface_amr.txt> <_global_fit.txt>
+    local m g
+    m=$(sed -n 's/.* min_chi2=\([-+0-9.eE]*\).*/\1/p' "$2" 2>/dev/null | head -n 1)
+    g=$(sed -n '1s/.*chi2 = \([-+0-9.eE]*\).*/\1/p' "$3" 2>/dev/null)
+    if [ -n "$m" ] && [ -n "$g" ] && awk -v m="$m" -v g="$g" 'BEGIN{exit !(g > 1 && m <= g * 1.0001)}'; then
+        note "PASS  $1  (baseline $m, global fit $g)"; PASS=$((PASS+1))
+    else
+        note "FAIL  $1  (baseline '${m:-missing}' above the global fit '${g:-missing}')"; FAIL=$((FAIL+1))
+    fi
+}
+run_test t91aamrglobal --use-fake-data --poisson-throw surface -g 8 "${AXES[@]}" --surface-amr --amr-initial 4 --amr-levels 2
+amr_baseline_check t91bamrbaseline "${TAG}_t91aamrglobal_surface_amr.txt" "${TAG}_t91aamrglobal_global_fit.txt"
+
+# --- 29. <WeightMaps> is refused ----------------------------------------------------
+# The block used to parse while its weights were never applied; weight_N on a <branch>
+# plus include_only_weights= on a systematic replace it.
+awk '{print} /<\/variation_list>/ {print "<WeightMaps><variation pattern=\"Flux\" weight_formula=\"1.1\"/></WeightMaps>"}' local_test.xml > local_weightmaps.xml
+COMMON=(-x local_weightmaps.xml -t "$TAG" -n 1 -v 2 --seed 405 --preset fast)
+expect_fail t92aweightmaps --use-fake-data global
+grep_check t92bweightmapsmsg logs/t92aweightmaps.log "<WeightMaps> is no longer supported" "refused, naming weight_N and include_only_weights"
+COMMON=("${SAVED_COMMON[@]}")
+
 note "----------------------------------------------------------------------"
 note "RESULT: $PASS passed, $FAIL failed  (outputs in $RUNDIR)"
 exit "$FAIL"
