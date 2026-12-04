@@ -1,5 +1,8 @@
 # Workflow recipes
 
+> Written for v3.0.6-dev. **When in doubt, check the code** (where to look: SKILL.md,
+> "When in doubt, check the code"); if it disagrees with this file, the code wins.
+
 All examples use `cfg.xml`, tag `T`, and assume the binary is `PROfit` on PATH (else
 `build/bin/PROfit`). Add `-n <threads>` to anything that fits; add `--log X.log -w 3`
 always. Axes shown are for the νe-appearance model; adapt names to your model.

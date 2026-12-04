@@ -1,5 +1,9 @@
 # Physics models
 
+> Written for v3.0.6-dev. **When in doubt, check the code**: parameter names, bounds,
+> defaults and rules are defined in `src/PROmodel.cxx`, `src/PROmodels/` and
+> `inc/PROmodels/`. If they disagree with this file, the code wins.
+
 `<model tag="…">` picks one. Tags follow `regime_model_parameterization(_NC)`; every
 legacy pre-v3.1 tag still works as a deprecated alias (one-time warning; table in
 `canonicalize_model_tag`, `src/PROmodel.cxx`). Parameter names are what `-i`,

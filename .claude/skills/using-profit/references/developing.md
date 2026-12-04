@@ -1,5 +1,8 @@
 # Developing PROfit (source-code changes)
 
+> Written for v3.0.6-dev. **When in doubt, check the code** (where to look: SKILL.md,
+> "When in doubt, check the code"); if it disagrees with this file, the code wins.
+
 If the repo has a root `CLAUDE.md`, read it first: it is the maintained orientation
 file with the full architecture table and every hard-won gotcha. This file is the
 portable summary.

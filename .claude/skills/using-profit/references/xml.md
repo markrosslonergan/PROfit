@@ -1,5 +1,9 @@
 # The PROfit XML
 
+> Written for v3.0.6-dev. **When in doubt, check the code**: parsing, accepted attributes
+> and validation are in `src/PROconfig.cxx`; filling in `src/PROcreate.cxx`. If it
+> disagrees with this file, the code wins.
+
 One file describes the whole analysis. A full annotated starting point is
 `assets/template_config.xml`; the tutorial config is `docs/tutorials/fake_sbn_v2.xml`
 in the repo (fake two-detector SBN sample, *not* for physics).

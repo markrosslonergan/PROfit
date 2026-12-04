@@ -1,5 +1,8 @@
 # Testing and validating PROfit
 
+> Written for v3.0.6-dev. **When in doubt, check the code** (where to look: SKILL.md,
+> "When in doubt, check the code"); if it disagrees with this file, the code wins.
+
 ## Contents
 1. The deterministic regression suite
 2. Comparing two runs (and its blind spots)

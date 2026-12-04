@@ -12,11 +12,47 @@ neutrino-oscillation and BSM analyses. One XML file describes the whole analysis
 2D surfaces and Feldman-Cousins (FC) confidence regions.
 
 This skill reflects PROfit **v3.0.6-dev** (branch `project-SBN-dev`, December 2026).
-If the binary disagrees with this skill about which flags exist or their syntax,
-**trust `PROfit --help` and `PROfit <subcommand> --help`** — they come from the code
-(the behavioural caveats here, e.g. gotcha 4, still apply). When working
-inside the source repo, a root-level `CLAUDE.md` (if present) and
-`docs/tutorials/PROfit_Tutorial_v2.md` are the most detailed local references.
+PROfit changes quickly, so this skill, the tutorial and even `--help` can lag behind
+the code.
+
+## When in doubt, check the code
+
+**The source code is the authority.** If this skill, the docs, `--help` or your own
+expectation disagree, or a result looks surprising, or the answer decides a physics
+result (a default, which events a systematic touches, what a file records, what a mode
+classifies), read the code for the build in use before answering or acting. Say what you
+checked and where (`file:line`). Don't guess and don't present a skill statement as
+verified when it isn't.
+
+- **Get the right source.** Inside the repo, use the working tree that built the binary
+  (`scripts/profit_env.sh` warns if sources are newer than the binary). With only a
+  binary, clone `https://github.com/markrosslonergan/Elephant_Vanishes` and check out the
+  tag or commit matching the `PROfit version v…` line at the top of any log.
+- **Find where a message comes from**: `grep -rn "distinctive text" bin src inc`.
+- **Where things live**:
+
+  | Question | Look in |
+  |---|---|
+  | Flags, defaults, which options exist | `bin/PROfit_cli.cxx`, defaults in `bin/PROfit_common.h` |
+  | Setup order, what a subcommand actually does | `bin/PROfit.cxx`, `bin/PROfit_setup.cxx`, `bin/PROfit_<subcommand>.cxx` (`_afc` = fc-adaptive) |
+  | XML elements/attributes, validation, what is hashed | `src/PROconfig.cxx` (`inc/PROconfig.h`) |
+  | How MC and systematics are filled | `src/PROcreate.cxx`, `src/PROcess.cxx` |
+  | Splines, covariances, decompositions | `src/PROsyst.cxx` |
+  | χ², gradients, ndf | `src/PROcovariance.cxx`, `src/PROmetrics/`, `inc/PROmetric.h` |
+  | Models, tags, parameters, bounds, rules | `src/PROmodel.cxx`, `src/PROmodels/`, `inc/PROmodels/` |
+  | Fitter, presets, fit options | `src/PROfitter.cxx`, `inc/PROfitter.h` |
+  | FC and fc-adaptive | `src/PROfc.cxx`, `bin/PROfit_fc.cxx`, `src/PROAdaptiveFC*.cxx` |
+  | Plots, bands, pulls | `src/PROplot.cxx`, `inc/PROplot.h`, `src/PROpulls.cxx` |
+
+- **Or test it.** A few-second run on a small config (`-n 1 --seed N --preset fast`, an
+  Asimov `global`, `--inject-systs X 2` to see whether X moves anything) settles many
+  behavioural questions faster than reading. This is how several gotchas below were found.
+- When the code and this skill disagree, follow the code and tell the user, so the skill
+  can be fixed.
+
+Inside the source repo, a root-level `CLAUDE.md` (if present) and
+`docs/tutorials/PROfit_Tutorial_v2.md` are the most detailed written references after
+the code itself.
 
 ## First moves on any PROfit task
 

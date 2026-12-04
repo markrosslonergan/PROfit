@@ -1,5 +1,8 @@
 # Gotchas, stale artifacts, known issues, troubleshooting
 
+> Written for v3.0.6-dev. **When in doubt, check the code** (where to look: SKILL.md,
+> "When in doubt, check the code"); if it disagrees with this file, the code wins.
+
 State as of PROfit v3.0.6-dev (2026-12-04). Dated entries tell you whether an old result
 or artifact was produced before a fix.
 

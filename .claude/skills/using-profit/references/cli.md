@@ -1,7 +1,11 @@
 # PROfit CLI reference
 
+> Written for v3.0.6-dev. **When in doubt, check the code**: options and defaults are in
+> `bin/PROfit_cli.cxx` and `bin/PROfit_common.h`; `--help` is the quick check. If either
+> disagrees with this file, the code wins.
+
 Generated from `PROfit --help` / `PROfit <sub> --help` of v3.0.6-dev, regrouped and
-annotated. If in doubt, re-run `--help` on the binary in hand.
+annotated.
 
 ## Contents
 1. Invocation rules

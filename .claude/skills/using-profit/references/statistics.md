@@ -1,5 +1,9 @@
 # Statistics in PROfit: metrics, covariance, fitter, confidence regions
 
+> Written for v3.0.6-dev. **When in doubt, check the code**: `src/PROcovariance.cxx`,
+> `src/PROmetrics/`, `src/PROfitter.cxx`, `src/PROfc.cxx`, `src/PROAdaptiveFC*.cxx`,
+> `src/PROplot.cxx`. If they disagree with this file, the code wins.
+
 ## Contents
 1. The χ² and the four metrics
 2. Covariance mode: variable, fixed, ln det
