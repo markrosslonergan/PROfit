@@ -85,21 +85,16 @@ bool BuildDetVarMatchedSpecs(
     log<LOG_INFO>(L"DetVar matching: num CV only: %1%, num var only: %2%, num overlapping: %3%")
         % n_cv_only % n_var_only % n_overlapping;
 
-    // Step 3: fill matched CV spec
-    PROspec matched_cv(spec_size);
-    // sum w^2 in double: propeller weights carry the POT scaling (~1e21), so w^2 overflows float.
-    Eigen::VectorXd sumw2 = Eigen::VectorXd::Zero(fill_errors ? spec_size : 0);
+    // Step 3: fill matched CV spec (sums in double: see PROspecAccumulator)
+    PROspecAccumulator cv_sums(spec_size, fill_errors);
     size_t n_cv_prop_matched = 0;
     for(size_t i = 0; i < cvprop.NEvent(); ++i) {
         if(!common_keys.count(DetVarMatchingKey(cvprop, i))) continue;
         ++n_cv_prop_matched;
         int bin = cvprop.variable_bin_indices[var_idx][i];
-        if(bin >= 0) {
-            matched_cv.QuickFill(bin, cvprop.added_weights[i]);
-            if(fill_errors) sumw2(bin) += (double)cvprop.added_weights[i]*cvprop.added_weights[i];
-        }
+        if(bin >= 0) cv_sums.Fill(bin, cvprop.added_weights[i]);
     }
-    if(fill_errors) matched_cv.Error() = sumw2.cwiseSqrt().cast<float>();
+    PROspec matched_cv = cv_sums.ToPROspec();
 
     // Step 4: fill matched var spec
     std::map<double, PROspec> matched_var;
@@ -107,19 +102,15 @@ bool BuildDetVarMatchedSpecs(
     Eigen::VectorXf n_var_evt = Eigen::VectorXf::Zero(varprop.size());
     size_t prop_i = 0;
     for(const auto &[kv, prop] : varprop) {
-        matched_var[kv] = PROspec(spec_size);
+        PROspecAccumulator var_sums(spec_size, fill_errors);
         n_var_evt(prop_i) = prop->NEvent();
-        if(fill_errors) sumw2.setZero();
         for(size_t j = 0; j < prop->NEvent(); ++j) {
             if(!common_keys.count(DetVarMatchingKey(*prop, j))) continue;
             n_var_prop_matched(prop_i) += 1;
             int bin = prop->variable_bin_indices[var_idx][j];
-            if(bin >= 0) {
-                matched_var[kv].QuickFill(bin, prop->added_weights[j]);
-                if(fill_errors) sumw2(bin) += (double)prop->added_weights[j]*prop->added_weights[j];
-            }
+            if(bin >= 0) var_sums.Fill(bin, prop->added_weights[j]);
         }
-        if(fill_errors) matched_var[kv].Error() = sumw2.cwiseSqrt().cast<float>();
+        matched_var[kv] = var_sums.ToPROspec();
         prop_i++;
     }
     log<LOG_INFO>(L"DetVar matching: matched propeller events CV: %1%, var: %2% (total propeller events CV: %3%, var: %4%)")
@@ -157,6 +148,7 @@ void run_process(PROpeller &prop, std::vector<std::vector<SystStruct>> &systsstr
     }else{
         log<LOG_INFO>(L"%1% || Loading PROpeller and PROsysts from precalc binary input: %2%") % __func__ % propBinName.c_str();
         prop.load(propBinName);
+        prop.SetBlockLayout(config);
         loadSystStructVector(systsstructs, systBinName);
 
         //is hash right for PROpeller first?

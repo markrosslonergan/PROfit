@@ -109,7 +109,10 @@ AMRResult run_amr(EvalFn eval,
     // Running global χ² minimum, maintained lock-free at result insertion.
     // Classification reads this instead of rescanning the whole chi2_map under
     // state_mu (which serialized all workers at O(points²) total cost).
-    std::atomic<float>           running_min{std::numeric_limits<float>::infinity()};
+    // It starts at the caller's global-fit χ² when given: a mesh that misses the best-fit valley
+    // must not measure Δχ² from its own, higher, minimum.
+    std::atomic<float>           running_min{std::isnan(opts.global_min_chi2) ? std::numeric_limits<float>::infinity()
+                                                                              : opts.global_min_chi2};
     int                          fits_by_level_local[8] = {0,0,0,0,0,0,0,0};
     std::mutex                   fits_by_level_mu;
 
@@ -600,6 +603,8 @@ AMRResult run_amr(EvalFn eval,
     }
     if (!result.chi2_map.empty()) {
         result.min_chi2 = running_min.load(std::memory_order_relaxed);
+        result.mesh_min_chi2 = std::numeric_limits<float>::infinity();
+        for (const auto &kv : result.chi2_map) result.mesh_min_chi2 = std::min(result.mesh_min_chi2, kv.second);
     }
     // Expose the leaf cells + bounds for AMR mesh visualization. Caller
     // (PROsurf::PlotAMRMesh) draws each leaf as a TBox sized by its step in

@@ -140,8 +140,10 @@ struct PROpt {
     bool show_fit_help = false;
     bool eventbyevent=false;
     bool shapeonly = false;
-    bool lndet = false;        // --lndet: add ln det M to the covariance chi2
-    bool frozen_cov = false;   // --frozen-cov: hold M at the --cov-reference prediction
+    bool lndet = false;        // --lndet: add ln det M to the covariance chi2, in either covariance mode
+    bool variable_cov = false; // --variable-cov: rebuild M from the prediction at every tested point
+    bool fixed_cov = false;    // --fixed-cov (alias --frozen-cov): hold M at the --cov-reference prediction
+    PROconfig::CovarianceMode cov_mode = PROconfig::kDefaultCovarianceMode; // the two flags, resolved in PROpt
     std::map<std::string, float> cov_reference;
     std::string cov_reference_file; // --cov-reference-file: a global_fit.txt read as the reference
     bool ordering_octant_seeds = false;  // --ordering-octant-seeds (LBL models only)
@@ -293,6 +295,12 @@ void resolve_fit_presets(PROpt &options, const PROconfig &config, const PROmodel
 void include_or_exclude_systs(std::vector<PROsyst> &variable_systs, const PROconfig &config, const PROpt &options);
 // Fatal if -c poisson would silently ignore a covariance-type systematic (incl. mcstat).
 void poisson_covariance_check(const PROpt &options, const PROconfig &config, const PROsyst &systs);
+/// Fatal if a <correlation> partner is not a fit parameter for a reason other than the user's selection.
+void prior_correlation_check(const PROconfig &config, const PROsyst &systs, const std::vector<std::string> &all_spline_names);
+/// Build each variable's SplinePriorSampler once; fatal if a correlated block cannot be thrown.
+void prior_sampler_check(const PROconfig &config, const std::vector<PROsyst> &variable_systs);
+/// Warn about norm systematics binned in another variable than the one being fitted.
+void norm_binning_check(const PROconfig &config, const PROsyst &systs);
 // Statistical overlap (PROoverlap.h): metric and data/MC/toy consistency, fatal on misuse.
 void stat_overlap_check(const PROpt &options, const PROpeller &prop, const PROmodel &model, const PROdata &data, bool use_real_data);
 // Re-lay the spline part of a [physics, splines] vector from old_names' order onto new_names'

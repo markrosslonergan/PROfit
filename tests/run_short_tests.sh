@@ -854,6 +854,17 @@ grad_rel_check t81fldpeagradrel logs/t81eldpeagrad.full.log
 run_test t81gfrcnpgrad -l logs/t81gfrcnpgrad.full.log -w 3 --use-fake-data -i dmsq 1 sinsq2thme 0.02 --fix "${SPLINES[@]}" \
     -c CNP --frozen-cov scale-test --tests gradcheck -N 200
 grad_rel_check t81hfrcnpgradrel logs/t81gfrcnpgrad.full.log
+# Dynamic-M CNP: mu is the prediction, so its analytic gradient carries the diag(dvar/dc)
+# stat term like pearson's; plain, --shapeonly, and --lndet with the splines pinned.
+run_test t81icnpgrad -l logs/t81icnpgrad.full.log -w 3 --use-fake-data -i dmsq 1 sinsq2thme 0.02 -c CNP \
+    scale-test --tests gradcheck -N 200
+grad_norm_check t81jcnpgradrel logs/t81icnpgrad.full.log
+run_test t81kcnpshgrad -l logs/t81kcnpshgrad.full.log -w 3 --use-fake-data -i dmsq 1 sinsq2thme 0.02 -c CNP --shapeonly \
+    scale-test --tests gradcheck -N 200
+grad_norm_check t81lcnpshgradrel logs/t81kcnpshgrad.full.log
+run_test t81mcnpldgrad -l logs/t81mcnpldgrad.full.log -w 3 --use-fake-data -i dmsq 1 sinsq2thme 0.02 --fix "${SPLINES[@]}" \
+    -c CNP --lndet scale-test --tests gradcheck -N 200
+grad_rel_check t81ncnpldgradrel logs/t81mcnpldgrad.full.log
 # Provenance and refusals: fc records the options (fc_meta); --reuse without them,
 # poisson, an unknown reference name and a PROjector constraint built without
 # --lndet are refused.
@@ -946,6 +957,172 @@ else
     FAIL=$((FAIL+1))
 fi
 run_test t85cprofpois --use-fake-data -i dmsq 1 sinsq2thme 0.02 -c poisson "${PEX[@]}" --profile-nuisances global
+
+# --- 23. Correlated spline priors (<correlation>) ------------------------------
+# Every throw (fc, fc-adaptive, brazil, --pseudo-experiment, bands) draws correlated
+# blocks jointly from the fit's prior (SplinePriorSampler); plot adds the exact
+# cross terms (PROsyst::PriorCorrelationCrossTerms). Correlations are not hashed, so
+# the variants reuse ${TAG}'s binaries. Bad <correlation> input must be refused.
+SAVED_COMMON=("${COMMON[@]}")
+corr_xml() {
+    local out="$1"; shift
+    awk -v extra="$(printf '%s\\n' "$@")" '{print} /<\/variation_list>/ {printf "%s", extra}' local_test.xml > "$out"
+}
+priorthrow_check() {   # <name> <log> <expected PASS lines>
+    local npass nfail
+    npass=$(grep -c "\[PRIORTHROW\] case=.* PASS" "$2" || true)
+    nfail=$(grep -c "\[PRIORTHROW\] case=.* FAIL" "$2" || true)
+    if [ "$npass" = "$3" ] && [ "$nfail" = 0 ]; then
+        note "PASS  $1  ($npass sampler checks)"; PASS=$((PASS+1))
+    else
+        note "FAIL  $1  ($npass PASS / $nfail FAIL [PRIORTHROW] lines, want $3 / 0)"; FAIL=$((FAIL+1))
+    fi
+}
+grep_check() {   # <name> <file> <pattern> <description>
+    if grep -q -- "$3" "$2" 2>/dev/null; then
+        note "PASS  $1  ($4)"; PASS=$((PASS+1))
+    else
+        note "FAIL  $1  (missing: $4)"; FAIL=$((FAIL+1))
+    fi
+}
+corr_xml local_corr.xml "<correlation>Flux1 Flux2 0.6</correlation>" \
+    "<correlation>CrossSection1 DetSys1 -0.6</correlation>" "<correlation>nu_ND_numu:0.02 nu_FD_numu:0.02 0.5</correlation>"
+corr_xml local_corr_rho1.xml "<correlation>Flux1 Flux2 1.0</correlation>"
+corr_xml local_corr_nonpd.xml "<correlation>Flux1 Flux2 0.9</correlation>" \
+    "<correlation>Flux2 Flux3 0.9</correlation>" "<correlation>Flux1 Flux3 -0.9</correlation>"
+corr_xml local_corr_unknown.xml "<correlation>Flux1 NotASyst 0.3</correlation>"
+corr_xml local_corr_dup.xml "<correlation>Flux1 Flux2 0.3</correlation>" "<correlation>Flux2 Flux1 0.3</correlation>"
+corr_xml local_corr_cov.xml "<correlation>Flux1 RPA_CCQE 0.3</correlation>"
+corr_xml local_corr_nan.xml "<correlation>Flux1 Flux2 0.3x</correlation>"
+
+# Sampler statistics; the uncorrelated config also checks the legacy draws bit for bit.
+run_test t86apriorthrow -l logs/t86apriorthrow.full.log -w 3 --use-fake-data scale-test --tests priorthrow -N 100
+priorthrow_check t86bpriorthrowok logs/t86apriorthrow.full.log 5
+COMMON=(-x local_corr.xml -t "$TAG" -n 1 -v 2 --seed 405 --preset fast)
+run_test t86cpriorthrowcorr -l logs/t86cpriorthrowcorr.full.log -w 3 --use-fake-data scale-test --tests priorthrow -N 100
+priorthrow_check t86dpriorthrowcorrok logs/t86cpriorthrowcorr.full.log 4
+grep_check t86econrblocks logs/t86cpriorthrowcorr.full.log "thrown jointly (Flux1, Flux2)" "Flux1/Flux2 thrown as one block"
+run_test t86fcorrglobal --use-fake-data global
+run_test t86gcorrfc --use-fake-data fc -u 2
+grep_check t86hcorrfcmeta "${TAG}_t86gcorrfc_FC_meta.txt" "prior_throw: joint" "fc_meta records prior_throw: joint"
+run_test t86icorrpseudo -l logs/t86icorrpseudo.full.log -w 3 --use-fake-data --pseudo-experiment --inject-systs Flux1 1.5 global
+grep_check t86jcorrheld logs/t86icorrpseudo.full.log "conditioned on pinned/held partner(s) Flux1" "Flux2 conditioned on the held Flux1"
+run_test t86kcorrplot -l logs/t86kcorrplot.full.log -w 3 --use-fake-data plot --with-covar
+grep_check t86lcorrcross logs/t86kcorrplot.full.log "cross terms for 3 correlated spline pair(s) (3 closed form" "exact cross terms for the 3 pairs"
+expect_fail t86mcorrprojector --use-fake-data --projector-prefit "_ND_" global
+for bad in rho1 nonpd unknown dup cov nan; do
+    COMMON=(-x "local_corr_${bad}.xml" -t "$TAG" -n 1 -v 2 --seed 405 --preset fast)
+    expect_fail "t86n${bad}" --use-fake-data global
+done
+COMMON=("${SAVED_COMMON[@]}")
+
+# --- 24. fc --gof: toys and data share one statistic ----------------------------
+# Data are Asimov at sinsq2thme = 0.03 and the tested point is no oscillation, so the
+# observed statistic (nuisance-only chi^2 at the tested point) is large. Before
+# 2026-12-02 the observed value was the free global fit: about 0, p-value 1.
+gof_obs_check() {   # <name> <log> <minimum observed chi2>
+    local v
+    v=$(grep -a "chi (data, physics pinned at the tested point):" "$2" 2>/dev/null | tail -n 1 | sed 's/.*: *//' | awk '{print $1}')
+    if [ -n "$v" ] && awk -v v="$v" -v m="$3" 'BEGIN{exit !(v+0 > m+0)}'; then
+        note "PASS  $1  (observed chi2 $v > $3)"; PASS=$((PASS+1))
+    else
+        note "FAIL  $1  (observed chi2 '${v:-missing}' not > $3)"; FAIL=$((FAIL+1))
+    fi
+}
+run_test t87agof --use-fake-data -i dmsq 1 sinsq2thme 0.03 fc --gof --fc-point dmsq 0.01 sinsq2thme 1e-10 -u 2
+gof_obs_check t87bgofobs logs/t87agof.log 1
+
+# --- 25. covariance_to_spline: knobs + residual reproduce the covariance ---------
+# PROsyst::DecomposeCovariance on synthetic matrices and on this run's own summed
+# covariance: whatever the knob count, knobs + residual must give back the input, a
+# small-but-real residual must be kept, and a rounding-noise one must not.
+tag_check() {   # <name> <log> <TAG> <expected PASS lines>
+    local npass nfail
+    npass=$(grep -a -c "\[$3\] case=.* PASS" "$2" 2>/dev/null || true)
+    nfail=$(grep -a -c "\[$3\] case=.* FAIL" "$2" 2>/dev/null || true)
+    if [ "$npass" = "$4" ] && [ "$nfail" = 0 ]; then
+        note "PASS  $1  ($npass [$3] checks)"; PASS=$((PASS+1))
+    else
+        note "FAIL  $1  ($npass PASS / $nfail FAIL [$3] lines, want $4 / 0)"; FAIL=$((FAIL+1))
+    fi
+}
+run_test t88acov2spline -l logs/t88acov2spline.full.log -w 3 --use-fake-data scale-test --tests cov2spline -N 100
+tag_check t88bcov2splineok logs/t88acov2spline.full.log COV2SPLINE 7
+# A PROjector pre-fit capped at 2 knobs keeps the rest as a residual covariance.
+run_test t88cpjcap -l logs/t88cpjcap.full.log -w 3 --use-fake-data --projector-prefit "_ND_" --projector-knobs 2 global
+grep_check t88dpjcapresid logs/t88cpjcap.full.log "retained .* residual mode(s) as covariance PROjector_cov_resid_cov" "the modes beyond the 2 knobs stay as a residual covariance"
+# End to end: the five covariance systematics kept as covariances, or each split into
+# 2 knobs + residual (own tag and process: the type is baked into the caches). On the
+# same fluctuated data, with M fixed and physics pinned, the two chi^2 must agree up
+# to the knobs' non-linear response (0.05 of 71 when written).
+chi2_close_check() {   # <name> <global_fit.txt A> <global_fit.txt B> <max |difference|>
+    local a b
+    a=$(sed -n '1s/.*chi2 = \([-+0-9.eE]*\).*/\1/p' "$2" 2>/dev/null)
+    b=$(sed -n '1s/.*chi2 = \([-+0-9.eE]*\).*/\1/p' "$3" 2>/dev/null)
+    if [ -n "$a" ] && [ -n "$b" ] && awk -v a="$a" -v b="$b" -v m="$4" 'BEGIN{d=a-b; if(d<0)d=-d; exit !(d < m && a > 1)}'; then
+        note "PASS  $1  (chi2 $a vs $b, within $4)"; PASS=$((PASS+1))
+    else
+        note "FAIL  $1  (chi2 '${a:-missing}' vs '${b:-missing}', want within $4)"; FAIL=$((FAIL+1))
+    fi
+}
+SAVED_COMMON=("${COMMON[@]}")
+C2S_FIT=(--use-fake-data --poisson-throw --fixed-cov --syst-only --syst-list RPA_CCQE NormCCMEC CoulombCCQE MaCCRES MvCCRES global)
+run_test t88ecovfit "${C2S_FIT[@]}"
+sed 's/type="covariance"/type="covariance_to_spline" num_decomp_knobs="2"/' local_test.xml > local_c2s.xml
+COMMON=(-x local_c2s.xml -t "${TAG}c2s" -n 1 -v 2 --seed 405 --preset fast)
+run_test t88fc2sprocess process
+run_test t88gc2sfit "${C2S_FIT[@]}"
+chi2_close_check t88hc2sclosure "${TAG}_t88ecovfit_global_fit.txt" "${TAG}c2s_t88gc2sfit_global_fit.txt" 0.2
+COMMON=("${SAVED_COMMON[@]}")
+
+# --- 26. <bins2D> must be written before <bins> ----------------------------------
+# Variables are numbered with every <bins2D> first; an XML written in another order
+# would make variable_index= / binning="varN" / --fit-variable point elsewhere.
+awk '/<bins /&&!done{print; print "        <bins2D unit=\"x;y\" edgesx=\"0 1 2\" edgesy=\"0 1\"/>"; done=1; next}1' local_test.xml > local_bins2d_late.xml
+COMMON=(-x local_bins2d_late.xml -t "$TAG" -n 1 -v 2 --seed 405 --preset fast)
+expect_fail t89abins2dorder --use-fake-data global
+grep_check t89bbins2dmsg logs/t89abins2dorder.log "is written after a <bins>" "refused for the <bins2D> order, with the reason"
+COMMON=("${SAVED_COMMON[@]}")
+
+# --- 27. Norm systematics not binned in the fit variable are flagged ---------------
+# The norms were binned in variable 0 at process time; fitting variable 2 must warn,
+# the default fit must not.
+grep_absent_check() {   # <name> <file> <pattern> <description>
+    if [ -f "$2" ] && ! grep -q -- "$3" "$2"; then
+        note "PASS  $1  ($4)"; PASS=$((PASS+1))
+    else
+        note "FAIL  $1  (unexpected or unreadable: $4)"; FAIL=$((FAIL+1))
+    fi
+}
+run_test t90anormfitvar --use-fake-data --fit-variable 2 global
+grep_check t90bnormwarn logs/t90anormfitvar.log "not binned in the fit variable" "warns when the norms are binned in another variable"
+grep_absent_check t90cnormquiet logs/t01global.log "not binned in the fit variable" "no warning when the norms are binned in the fit variable"
+
+# --- 28. surface --surface-amr measures delta chi^2 from the global fit -------------
+# Fluctuated data on a coarse mesh: no mesh point lands in the best-fit valley, so the
+# mesh's own minimum is above the global fit (55.005 vs 54.193 when written). The
+# baseline in _surface_amr.txt must not exceed the global fit chi^2.
+amr_baseline_check() {   # <name> <_surface_amr.txt> <_global_fit.txt>
+    local m g
+    m=$(sed -n 's/.* min_chi2=\([-+0-9.eE]*\).*/\1/p' "$2" 2>/dev/null | head -n 1)
+    g=$(sed -n '1s/.*chi2 = \([-+0-9.eE]*\).*/\1/p' "$3" 2>/dev/null)
+    if [ -n "$m" ] && [ -n "$g" ] && awk -v m="$m" -v g="$g" 'BEGIN{exit !(g > 1 && m <= g * 1.0001)}'; then
+        note "PASS  $1  (baseline $m, global fit $g)"; PASS=$((PASS+1))
+    else
+        note "FAIL  $1  (baseline '${m:-missing}' above the global fit '${g:-missing}')"; FAIL=$((FAIL+1))
+    fi
+}
+run_test t91aamrglobal --use-fake-data --poisson-throw surface -g 8 "${AXES[@]}" --surface-amr --amr-initial 4 --amr-levels 2
+amr_baseline_check t91bamrbaseline "${TAG}_t91aamrglobal_surface_amr.txt" "${TAG}_t91aamrglobal_global_fit.txt"
+
+# --- 29. <WeightMaps> is refused ----------------------------------------------------
+# The block used to parse while its weights were never applied; weight_N on a <branch>
+# plus include_only_weights= on a systematic replace it.
+awk '{print} /<\/variation_list>/ {print "<WeightMaps><variation pattern=\"Flux\" weight_formula=\"1.1\"/></WeightMaps>"}' local_test.xml > local_weightmaps.xml
+COMMON=(-x local_weightmaps.xml -t "$TAG" -n 1 -v 2 --seed 405 --preset fast)
+expect_fail t92aweightmaps --use-fake-data global
+grep_check t92bweightmapsmsg logs/t92aweightmaps.log "<WeightMaps> is no longer supported" "refused, naming weight_N and include_only_weights"
+COMMON=("${SAVED_COMMON[@]}")
 
 note "----------------------------------------------------------------------"
 note "RESULT: $PASS passed, $FAIL failed  (outputs in $RUNDIR)"

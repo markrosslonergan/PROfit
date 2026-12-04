@@ -64,7 +64,7 @@ namespace PROfit {
         uint32_t seed;                   ///< Random seed for this thread's pseudo-experiments.
         const int thread;                ///< Thread index (used to differentiate seeds).
         const bool binned;               ///< If true, use binned spectrum-filling mode.
-        const bool gof_mode;             ///< If true, run as a goodness-of-fit test (both fits free).
+        const bool gof_mode;             ///< Goodness-of-fit mode: only the constrained fit is run (physics pinned at phy_params); its chi2 is the statistic.
         const bool shape_only;           ///< Build every pseudo-experiment metric in shape-only mode (must match the data fit; --shapeonly).
         const bool throw_systematics;    ///< If true, fluctuate spline and covariance systematics in the pseudo-experiment.
         const bool throw_poisson;        ///< If true, apply a Poisson fluctuation to the pseudo-experiment.

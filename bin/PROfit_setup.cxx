@@ -195,7 +195,7 @@ PROdata construct_data(std::vector<PROdata> &variable_data, bool use_real_data, 
             if (options.pseudo_experiment && io == config.i_prime) {
                 // True FC-style pseudo-experiment for the i_prime variable.
                 // Same recipe as src/PROfc.cxx::fc_worker's per-PE body:
-                //   1. Throw spline pulls Gaussian, rejection-sampled within restrict bounds.
+                //   1. Throw the spline prior (truncated to each box, correlated blocks jointly).
                 //   2. Build the shifted spectrum.
                 //   3. Add a covariance fluctuation scaled by that spectrum (ThrowCovarianceShift),
                 //      Poisson-variate.
@@ -205,7 +205,10 @@ PROdata construct_data(std::vector<PROdata> &variable_data, bool use_real_data, 
 
                 const Eigen::MatrixXf frac_root = CovarianceThrowRoot(config, variable_systs[io]);
 
-                // Splines named in --inject-systs are held at their injected value; the rest are thrown.
+                // Splines named in --inject-systs are held at their injected value; the rest are
+                // thrown, correlated partners of a held spline from the prior conditional on it.
+                // This runs before syst selection, PROjector and --fix, so it throws the XML prior
+                // of every spline.
                 std::vector<char> held(nspline, 0);
                 for (const auto &[name, shift]: options.injected_systs) {
                     const int idx = find_spline_index(variable_systs[io], config, name);
@@ -213,14 +216,15 @@ PROdata construct_data(std::vector<PROdata> &variable_data, bool use_real_data, 
                 }
 
                 Eigen::VectorXf throws = fakedataparams;
-                // Shared truncated-Gaussian helper: samples each spline's actual prior
-                // N(center, sigma) within its restrict bounds, OOB-safe (never spins
-                // forever on unreachable bounds; clamps to the in-range value nearest
-                // the prior center and warns).
-                for (size_t i = 0; i < nspline; ++i) {
-                    if (held[i]) continue;
-                    throws((int)(i + nphys)) = ThrowRestrictedSplinePull(variable_systs[io], i, PROseed::global_rng, d);
+                std::optional<SplinePriorSampler> prior_sampler;
+                try {
+                    prior_sampler.emplace(config, variable_systs[io], held,
+                                          Eigen::VectorXf(fakedataparams.segment(nphys, nspline)), true);
+                } catch(const std::exception &e) {
+                    log<LOG_ERROR>(L"%1% || Cannot throw the spline prior for --pseudo-experiment: %2%") % __func__ % e.what();
+                    exit(EXIT_FAILURE);
                 }
+                prior_sampler->Throw(throws.segment(nphys, nspline), PROseed::global_rng, d);
 
                 PROspec shifted = FillSpectra(config, prop, variable_systs[io], model,
                                               throws, !options.eventbyevent, io);
@@ -440,20 +444,35 @@ static std::vector<bool> read_cov_reference_file(const std::string &path, const 
     return set;
 }
 
-// --lndet / --frozen-cov / --cov-reference[-file] become PROconfig::CovarianceOptions, which every
-// PROcovariance reads at construction: install them before the first metric is built.
+// --variable-cov / --fixed-cov / --lndet / --cov-reference[-file] become PROconfig::CovarianceOptions,
+// which every PROcovariance reads at construction: install them before the first metric is built.
 void set_covariance_options(PROconfig &config, const PROpt &options, const PROmodel &model, const PROsyst &systs) {
-    if(!options.lndet && !options.frozen_cov) {
-        if(!options.cov_reference.empty() || !options.cov_reference_file.empty())
-            log<LOG_WARNING>(L"%1% || --cov-reference / --cov-reference-file are only used with --lndet or --frozen-cov; ignoring them.") % __func__;
+    const bool fixed = options.cov_mode == PROconfig::CovarianceMode::Fixed;
+    const bool references = !options.cov_reference.empty() || !options.cov_reference_file.empty();
+    if(options.chi2 == "poisson") {
+        if(options.lndet || options.fixed_cov) {
+            log<LOG_ERROR>(L"%1% || -c poisson has no covariance matrix: --lndet and --fixed-cov apply to neyman, pearson and CNP only.") % __func__;
+            exit(EXIT_FAILURE);
+        }
+        // Keep a fixed default mode away from a metric that has no M.
+        config.m_covariance_options.mode = PROconfig::CovarianceMode::Variable;
+        if(references)
+            log<LOG_WARNING>(L"%1% || -c poisson has no covariance matrix; ignoring --cov-reference / --cov-reference-file.") % __func__;
         return;
     }
-    if(options.chi2 == "poisson") {
-        log<LOG_ERROR>(L"%1% || -c poisson has no covariance matrix: --lndet and --frozen-cov apply to neyman, pearson and CNP only.") % __func__;
-        exit(EXIT_FAILURE);
+    config.m_covariance_options.mode = options.cov_mode;
+    config.m_covariance_options.lndet = options.lndet;
+    log<LOG_INFO>(L"%1% || Covariance M: %2% (%3%), ln det M %4%.") % __func__
+        % (fixed ? "fixed at the reference prediction" : "variable, rebuilt from the prediction at every tested point")
+        % (options.fixed_cov ? "--fixed-cov" : options.variable_cov ? "--variable-cov" : "default")
+        % (options.lndet ? "on" : "off");
+    if(!options.lndet && !fixed) {
+        if(references)
+            log<LOG_WARNING>(L"%1% || --cov-reference / --cov-reference-file are only used with --lndet or --fixed-cov; ignoring them.") % __func__;
+        return;
     }
-    if(options.lndet && options.frozen_cov)
-        log<LOG_WARNING>(L"%1% || With --frozen-cov, ln det M is a constant: --lndet adds nothing.") % __func__;
+    if(options.lndet && fixed)
+        log<LOG_WARNING>(L"%1% || With a fixed M, ln det M is a constant: --lndet adds nothing.") % __func__;
 
     const size_t nphys = model.nparams, nsyst = systs.GetNSplines();
     std::vector<float> ref(nphys + nsyst, 0.0f);
@@ -493,13 +512,10 @@ void set_covariance_options(PROconfig &config, const PROpt &options, const PROmo
     }
     if(overridden)
         log<LOG_INFO>(L"%1% || --cov-reference overrides %2% value(s) read from %3%.") % __func__ % overridden % options.cov_reference_file.c_str();
-    config.m_covariance_options.lndet = options.lndet;
-    config.m_covariance_options.frozen = options.frozen_cov;
     config.m_covariance_options.reference = ref;
     Eigen::VectorXf phys(nphys);
     for(size_t i = 0; i < nphys; ++i) phys(i) = model.is_log10[i] ? std::pow(10.0f, ref[i]) : ref[i];
-    log<LOG_INFO>(L"%1% || Covariance options: ln det M %2%, frozen M %3%; reference physics (physical units) %4%")
-        % __func__ % (options.lndet ? "on" : "off") % (options.frozen_cov ? "on" : "off") % phys;
+    log<LOG_INFO>(L"%1% || Covariance reference physics (physical units) %2%") % __func__ % phys;
     if(splines_moved)
         log<LOG_INFO>(L"%1% || Reference splines (sigma, in fit order): %2%")
             % __func__ % Eigen::VectorXf(Eigen::Map<const Eigen::VectorXf>(ref.data() + nphys, nsyst));
@@ -511,9 +527,8 @@ void set_covariance_options(PROconfig &config, const PROpt &options, const PROmo
 // The grad-* presets are tuned FOR the analytic gradient: physics-only latin
 // hypercube, PSO effectively off, the budget spent on many cheap multistart
 // descents. That shape only pays off when a gradient really costs ~one evaluation
-// and is exact. Three things can take that away:
-//   * a metric other than neyman/pearson/poisson (CNP demotes to central-lin),
-//   * --event-by-event (the unbinned strategy demotes too),
+// and is exact. Two things can take that away:
+//   * --event-by-event (the unbinned strategy demotes to a finite-difference mode),
 //   * a model without closed-form get_probs_grad (PROmodel's base class falls back
 //     to a central finite difference on the probabilities, so every gradient costs
 //     2*nparams extra get_probs calls and carries an O(h^2) truncation error).
@@ -521,10 +536,6 @@ void set_covariance_options(PROconfig &config, const PROpt &options, const PROmo
 // them unless the user picked a preset themselves — an explicit -p is always honoured.
 void resolve_fit_presets(PROpt &options, const PROconfig &config, const PROmodel &model) {
     std::vector<std::string> reasons;
-    // A frozen M gives every covariance metric (CNP too) the analytic gradient.
-    const bool analytic_metric = options.chi2 == "neyman" || options.chi2 == "pearson" || options.chi2 == "poisson"
-                              || (options.chi2 == "CNP" && options.frozen_cov);
-    if(!analytic_metric) reasons.push_back(options.chi2);
     if(options.eventbyevent)            reasons.push_back("--event-by-event");
     if(!model.has_analytic_gradient())  reasons.push_back("model '" + config.m_model_tag +
                                                           "' (no closed-form get_probs_grad)");
@@ -667,6 +678,56 @@ void poisson_covariance_check(const PROpt &options, const PROconfig &config, con
         % __func__ % covs;
     log<LOG_ERROR>(L"Terminating.");
     exit(EXIT_FAILURE);
+}
+
+void prior_correlation_check(const PROconfig &config, const PROsyst &systs, const std::vector<std::string> &all_spline_names) {
+    // ValidateCorrelations already made every name a declared Gaussian spline; here only the
+    // run's selection can have removed one.
+    for(const auto &[a, b, rho] : config.m_mcgen_correlations) {
+        for(const std::string &n : {a, b}) {
+            if(std::find(systs.spline_names.begin(), systs.spline_names.end(), n) != systs.spline_names.end()) continue;
+            if(std::find(all_spline_names.begin(), all_spline_names.end(), n) != all_spline_names.end()) {
+                log<LOG_INFO>(L"%1% || <correlation> %2% %3% %4%: '%5%' is excluded from this run, so the pair is dropped "
+                        L"(the remaining prior is its exact marginal).") % __func__ % a.c_str() % b.c_str() % rho % n.c_str();
+                continue;
+            }
+            log<LOG_ERROR>(L"%1% || <correlation> %2% %3% %4%: '%5%' is not a spline fit parameter of the fitted variable.")
+                % __func__ % a.c_str() % b.c_str() % rho % n.c_str();
+            log<LOG_ERROR>(L"Terminating.");
+            exit(EXIT_FAILURE);
+        }
+    }
+}
+
+void prior_sampler_check(const PROconfig &config, const std::vector<PROsyst> &variable_systs) {
+    // Build every throw's spline prior once, here, so a correlated block whose box cannot be
+    // sampled stops the run before any fit, fc or band starts.
+    for(size_t io = 0; io < variable_systs.size(); ++io) {
+        if(variable_systs[io].GetNSplines() == 0) continue;
+        try {
+            SplinePriorSampler(config, variable_systs[io], {}, Eigen::VectorXf(), io == config.i_prime);
+        } catch(const std::exception &e) {
+            log<LOG_ERROR>(L"%1% || Cannot throw the spline prior of variable %2%: %3%") % __func__ % io % e.what();
+            log<LOG_ERROR>(L"Terminating.");
+            exit(EXIT_FAILURE);
+        }
+    }
+}
+
+void norm_binning_check(const PROconfig &config, const PROsyst &systs) {
+    // A norm's response is built per variable, and an event outside a variable's range goes into
+    // that variable's copy unshifted. Binned in the fit variable, every event the fit uses is
+    // shifted; binned elsewhere, the out-of-range events dilute the response.
+    std::string names;
+    for(size_t i = 0; i < systs.GetNSplines(); ++i) {
+        const auto type = config.m_mcgen_variation_type_map.find(systs.spline_names[i]);
+        if(type == config.m_mcgen_variation_type_map.end() || type->second != "norm") continue;
+        if((size_t)systs.spline_binnings[i] == config.i_prime) continue;
+        names += (names.empty() ? "" : ", ") + systs.spline_names[i] + " (variable " + std::to_string(systs.spline_binnings[i]) + ")";
+    }
+    if(names.empty()) return;
+    log<LOG_WARNING>(L"%1% || Norm systematic(s) not binned in the fit variable (variable %2%): %3%. Events outside the fit variable's range dilute such a norm, so it acts weaker than declared. Bin every norm in the variable being fitted (binning=\"reco\" at process time, or re-run process after changing the fit variable).")
+        % __func__ % config.i_prime % names.c_str();
 }
 
 void stat_overlap_check(const PROpt &options, const PROpeller &prop, const PROmodel &model, const PROdata &data, bool use_real_data) {
@@ -813,7 +874,7 @@ void print_global_fit_results(float global_fit_chi2, const Eigen::VectorXf &glob
         log<LOG_INFO>(L"%1% || ########### Global Best Fit Results ############") % __func__;
         log<LOG_INFO>(L"%1% || ################################################") % __func__;
         log<LOG_INFO>(L"%1% || Global Best Fit chi^2: %2%") %__func__ % global_fit_chi2;
-        const bool lndet_part = config.m_covariance_options.lndet && !config.m_covariance_options.frozen;
+        const bool lndet_part = config.m_covariance_options.lndet && !config.m_covariance_options.fixed();
         const float lndet_term = lndet_part ? metric.CovarianceLnDetTerm(global_fit_result) : 0.0f;
         if(lndet_part)
             log<LOG_INFO>(L"%1% || of which ln det M - ln det M(reference): %2%") % __func__ % lndet_term;

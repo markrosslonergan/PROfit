@@ -307,6 +307,74 @@ int PROconfig::ResolveFitVariableFromXML(tinyxml2::XMLDocument &doc) const {
     return resolved;
 }
 
+void PROconfig::ValidateCorrelations() const {
+    if(m_mcgen_correlations.empty()) return;
+    // Types whose XML name is itself a Gaussian spline fit parameter. Everything else is a
+    // covariance (no parameter), a derived set of parameters (eigenmode knobs, per-bin
+    // scales), or is converted away (spline_to_covariance), so a correlation could not act.
+    static const std::set<std::string> parameter_types = {"spline", "norm", "hist1d", "hist2d", "explicit_spline"};
+    const auto fail = [](const std::string &msg) {
+        log<LOG_ERROR>(L"%1% || %2%") % "ValidateCorrelations" % msg.c_str();
+        throw std::invalid_argument(msg);
+    };
+
+    std::vector<std::string> names;
+    std::map<std::string, size_t> index;
+    std::set<std::pair<std::string, std::string>> seen;
+    for(const auto &[a, b, rho] : m_mcgen_correlations) {
+        const std::string pair = "<correlation> " + a + " " + b + " " + std::to_string(rho);
+        if(!std::isfinite(rho) || std::abs(rho) >= 1.0f)
+            fail(pair + ": the correlation must satisfy |rho| < 1 (|rho| = 1 makes the prior singular).");
+        if(a == b)
+            fail(pair + ": a systematic cannot be correlated with itself.");
+        if(!seen.insert(std::minmax(a, b)).second)
+            fail(pair + ": this pair is listed more than once.");
+        for(const std::string &n : {a, b}) {
+            auto it = m_mcgen_variation_type_map.find(n);
+            if(it == m_mcgen_variation_type_map.end()) {
+                for(const auto &[parent, children] : m_mcgen_variation_children)
+                    if(std::find(children.begin(), children.end(), n) != children.end())
+                        fail(pair + ": '" + n + "' is a derived parameter of systematic '" + parent +
+                             "'; derived parameters cannot be correlated.");
+                fail(pair + ": '" + n + "' is not a declared systematic (names are the XML systematic names, not plotnames).");
+            }
+            if(!parameter_types.count(it->second))
+                fail(pair + ": '" + n + "' has type=\"" + it->second + "\", which does not give a Gaussian spline fit parameter of that name. "
+                     "Only spline, norm, hist1d, hist2d and explicit_spline systematics can be correlated.");
+            if(GetSplinePriorType(n) == SplinePriorType::Uniform)
+                fail(pair + ": '" + n + "' has a uniform prior; only Gaussian priors can be correlated.");
+            auto pit = m_mcgen_variation_prior.find(n);
+            const float sigma = pit == m_mcgen_variation_prior.end() ? 1.0f : pit->second;
+            if(!std::isfinite(sigma) || !(sigma > 0.0f))
+                fail(pair + ": '" + n + "' has prior=" + std::to_string(sigma) + "; a correlated prior needs a finite width > 0.");
+            if(!index.count(n)) { index[n] = names.size(); names.push_back(n); }
+        }
+    }
+
+    // The correlation matrix of every named systematic must be positive definite; then so is
+    // every principal submatrix, i.e. the prior of any later selection of these splines.
+    const Eigen::Index n = (Eigen::Index)names.size();
+    Eigen::MatrixXd R = Eigen::MatrixXd::Identity(n, n);
+    for(const auto &[a, b, rho] : m_mcgen_correlations) {
+        R(index.at(a), index.at(b)) = rho;
+        R(index.at(b), index.at(a)) = rho;
+    }
+    Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> es(R);
+    const double lmin = es.eigenvalues()(0);
+    if(es.info() != Eigen::Success || !(lmin > 1e-6)) {
+        std::ostringstream os;
+        os << "The <correlation> entries do not form a valid (positive-definite) correlation matrix: smallest eigenvalue "
+           << lmin << ". The direction at fault involves:";
+        const Eigen::VectorXd v = es.eigenvectors().col(0);
+        for(Eigen::Index k = 0; k < n; ++k)
+            if(std::abs(v(k)) > 0.2) os << " " << names[k] << " (" << v(k) << ")";
+        os << ". Pairwise |rho| < 1 is not enough: e.g. rho(A,B) = rho(B,C) = 0.9 forces rho(A,C) > 0.62.";
+        fail(os.str());
+    }
+    log<LOG_INFO>(L"%1% || %2% <correlation> entries over %3% spline priors validated (smallest correlation eigenvalue %4%).")
+        % __func__ % m_mcgen_correlations.size() % n % lmin;
+}
+
 void PROconfig::ValidateFitVariable() const {
 
     if(i_prime >= m_num_variables) {
@@ -600,6 +668,23 @@ int PROconfig::LoadFromXML(const std::string &filename){
             m_channel_variable_dims.push_back({});
 
 
+            // Variables are numbered with every <bins2D> before every <bins>, and that number is what
+            // variable_index=, binning="varN", xvar=/yvar= and --fit-variable mean. Requiring the XML
+            // to be written in the same order keeps the numbering equal to what the user reads.
+            {
+                bool seen_1d = false;
+                for(tinyxml2::XMLElement *e = pChan->FirstChildElement(); e; e = e->NextSiblingElement()) {
+                    const std::string tag = e->Name();
+                    if(tag == "bins") seen_1d = true;
+                    if(tag != "bins2D" || !seen_1d) continue;
+                    const std::string msg = "Channel '" + m_channel_names.back() + "': a <bins2D> is written after a <bins>. "
+                        "Variables are numbered with every <bins2D> first, so write all <bins2D> entries of a channel before its first <bins>, "
+                        "and check that variable_index=, binning=\"varN\", xvar=/yvar= and --fit-variable still point at the variables you mean.";
+                    log<LOG_ERROR>(L"%1% || %2%") % __func__ % msg.c_str();
+                    throw std::invalid_argument(msg);
+                }
+            }
+
             tinyxml2::XMLElement *pBin2DO = pChan->FirstChildElement("bins2D"); // 2D Bins
             while(pBin2DO){
                 const char* omin_x = pBin2DO->Attribute("minx");
@@ -891,6 +976,9 @@ int PROconfig::LoadFromXML(const std::string &filename){
 
             const char* inpot = pMC->Attribute("pot");
             if(inpot==NULL){
+                log<LOG_WARNING>(L"%1% || WARNING: <MCFile filename=\"%2%\"> has no pot= attribute, so pot=1 is assumed and every event "
+                                 L"is weighted by the full detector POT (weights ~1e20). Set pot= to the file's generated exposure "
+                                 L"(for a data file, pot=\"-1\" leaves it unscaled).") % __func__ % file;
                 m_mcgen_pot.push_back(1.0);
             }else{
                 m_mcgen_pot.push_back(strtod(inpot,&end) );
@@ -2025,15 +2113,25 @@ int PROconfig::LoadFromXML(const std::string &filename){
         }
     }
 
-    // Correlations between systematics
+    // Correlations between systematics. Everything beyond the syntax (types, priors, positive
+    // definiteness) is checked by ValidateCorrelations once all systematics are expanded.
     while (pCorrelations) {
-        std::stringstream tup(pCorrelations->GetText());
+        const char *text = pCorrelations->GetText();
+        std::stringstream tup(text ? text : "");
         std::string s;
         std::vector<std::string> split;
-        while (getline(tup, s, ' ')) split.push_back(s);
+        while (tup >> s) split.push_back(s);
 
         if (split.size() != 3) {
-            throw std::invalid_argument(std::string("Correlations should be formed as <Systematic A> <Systematic B> <Correlation>. Could not parse: ") + std::string(pCorrelations->GetText()));
+            throw std::invalid_argument(std::string("Correlations should be formed as <Systematic A> <Systematic B> <Correlation>. Could not parse: ") + std::string(text ? text : ""));
+        }
+        float rho = 0.0f;
+        try {
+            size_t used = 0;
+            rho = std::stof(split[2], &used);
+            if(used != split[2].size()) throw std::invalid_argument("trailing characters");
+        } catch(const std::exception &) {
+            throw std::invalid_argument("<correlation> " + split[0] + " " + split[1] + ": '" + split[2] + "' is not a number");
         }
 
         const auto is_uniform = [this](const std::string &name) {
@@ -2045,85 +2143,20 @@ int PROconfig::LoadFromXML(const std::string &filename){
                 split[0] + " " + split[1]
             );
         }
-        m_mcgen_correlations.push_back(std::make_tuple(split[0], split[1], std::stof(split[2])));
+        m_mcgen_correlations.push_back(std::make_tuple(split[0], split[1], rho));
 
         pCorrelations = pCorrelations->NextSiblingElement("correlation");
     }
 
 
-    //weightMaps
-    if(!pWeiMaps){
-        log<LOG_DEBUG>(L"%1% || WeightMaps not set, all weights for all variations are 1 (individual branch weights still apply)") % __func__  ;
-    }else{
-        while(pWeiMaps){
-
-
-            tinyxml2::XMLElement *pVariation;
-            pVariation = pWeiMaps->FirstChildElement("variation");
-
-            while(pVariation){
-
-
-                //check for known attributes
-                const std::vector<std::string> expected_attrs = {"pattern", "weight_formula", "use", "mode"};
-                for (const tinyxml2::XMLAttribute* attr = pVariation->FirstAttribute(); attr; attr = attr->Next()) {
-                    std::string name = attr->Name();
-                    if (std::find(expected_attrs.begin(), expected_attrs.end(), name) == expected_attrs.end()) {
-                        log<LOG_ERROR>(L"%1% || ERROR! Attribute [%2%] in the <variation> element is not expected.") % __func__ % name.c_str()  ;
-                        log<LOG_ERROR>(L"%1% || -- Check spelling: allowed attributes are %2%") % __func__ % expected_attrs ;
-                        throw std::invalid_argument(std::string("<variation> attribute not allowed : ") + name);
-                    }
-                }
-
-                const char* w_pattern = pVariation->Attribute("pattern");
-                const char* w_formula = pVariation->Attribute("weight_formula");
-                const char* w_use = pVariation->Attribute("use");
-                const char* w_mode = pVariation->Attribute("mode");
-
-                if(w_pattern== NULL){
-                    log<LOG_ERROR>(L"%1% || ERROR! No pattern passed for this variation in WeightMaps. @ line %2% in %3% ") % __func__ % __LINE__  % __FILE__;
-                    log<LOG_ERROR>(L"Terminating.");
-                    exit(EXIT_FAILURE);
-                }else{
-                    log<LOG_DEBUG>(L"%1% || Loading WeightMaps Variation Pattern: %2%") %__func__ % w_pattern;
-                    m_mcgen_weightmaps_patterns.push_back(std::string(w_pattern));
-                }
-
-
-                if(w_formula== NULL){
-                    log<LOG_WARNING>(L"%1% || Warning, No formula passed for this variation in WeightMaps. Setting to 1. Make sure this is wanted behaviour.") %__func__ ;
-                    m_mcgen_weightmaps_formulas.push_back("1");
-                }else{
-                    log<LOG_DEBUG>(L"%1% || Loading WeightMaps Variation Formula: %2%") %__func__ % w_formula;
-                    m_mcgen_weightmaps_formulas.push_back(std::string(w_formula));
-                }
-
-                if(w_use== NULL || std::string(w_use) == "true"){
-                    m_mcgen_weightmaps_uses.push_back(true);
-                }else{
-                    m_mcgen_weightmaps_uses.push_back(false);
-                }
-
-                if(w_mode== NULL){
-                    log<LOG_WARNING>(L"%1% || Warning, No mode passed for this variaiton in  WeightMaps. Assuming default multisim.  Make sure this is wanted behaviour.") %__func__ ;
-                    m_mcgen_weightmaps_mode.push_back("multisim");
-                }else{
-
-                    std::string mode = std::string(w_mode);
-                    if(mode=="multisim" || mode=="minmax"){
-                        m_mcgen_weightmaps_mode.push_back(mode);
-                    }else{
-                        log<LOG_ERROR>(L"%1% || ERROR! The mode passed in is %4% but only allowed is multisim or minmax. @ line %2% in %3% ") % __func__ % __LINE__  % __FILE__ % w_mode;
-                        log<LOG_ERROR>(L"Terminating.");
-                        exit(EXIT_FAILURE);
-                    }
-                }
-
-                pVariation = pVariation->NextSiblingElement("variation");
-            }
-
-            pWeiMaps=pWeiMaps->NextSiblingElement("WeightMaps");
-        }
+    // <WeightMaps> is gone: it parsed, but its weights were never applied. Per-event weights are
+    // weight_1, weight_2, ... on a <branch>, and include_only_weights= picks which of them a
+    // systematic (or a DetVarSection) uses.
+    if(pWeiMaps) {
+        const std::string msg = "<WeightMaps> is no longer supported. Put per-event weights on the <branch> as weight_1, weight_2, ... "
+                                "and choose which of them a systematic uses with include_only_weights=\"1,3\" on that systematic (or on a DetVarSection).";
+        log<LOG_ERROR>(L"%1% || %2%") % __func__ % msg.c_str();
+        throw std::invalid_argument(msg);
     }
 
 
@@ -2221,6 +2254,8 @@ int PROconfig::LoadFromXML(const std::string &filename){
             {"electron_fraction", std::nextafter(0.0, 1.0), 1.0,                                false, "a number in (0, 1]"},
             {"n_newton",          0.0,                      10.0,                               true,  "an integer in [0, 10]"},
             {"bin_average",       0.0,                      1.0,                                true,  "0 or 1"},
+            {"amp_ratio",         std::nextafter(1.0, 2.0), std::numeric_limits<double>::max(), false, "a number > 1 (SBL_3+1_nueeff A)"},
+            {"amp_linthresh",     std::nextafter(0.0, 1.0), std::numeric_limits<double>::max(), false, "a number > 0 (SBL_3+1_nueeff L)"},
         };
         for (const tinyxml2::XMLAttribute* attr = pModel->FirstAttribute(); attr; attr = attr->Next()) {
             std::string name = attr->Name();
@@ -2242,7 +2277,7 @@ int PROconfig::LoadFromXML(const std::string &filename){
             }
             if (std::find(expected_attrs.begin(), expected_attrs.end(), name) == expected_attrs.end()) {
                 log<LOG_ERROR>(L"%1% || ERROR! Attribute [%2%] in the <model> element is not expected.") % __func__ % name.c_str()  ;
-                log<LOG_ERROR>(L"%1% || -- Check spelling: allowed attributes are %2% plus the model options baseline, density, electron_fraction, n_newton, bin_average") % __func__ % expected_attrs ;
+                log<LOG_ERROR>(L"%1% || -- Check spelling: allowed attributes are %2% plus the model options baseline, density, electron_fraction, n_newton, bin_average, amp_ratio, amp_linthresh") % __func__ % expected_attrs ;
                 throw std::invalid_argument(std::string("<model> attribute not allowed : ") + name);
             }
         }
@@ -2488,6 +2523,7 @@ int PROconfig::LoadFromXML(const std::string &filename){
     this->RegisterBinnedUnconstrainedChildren();
     this->ResolveSplineCrossQuadMembers();
     this->ResolveCovarianceToSplineUniformSources();
+    this->ValidateCorrelations();
 
     log<LOG_INFO>(L"%1% || Checking number of Mode/Detector/Channel/Subchannels and BINs") % __func__;
     log<LOG_INFO>(L"%1% || num_modes: %2% ") % __func__ % m_num_modes;
@@ -3182,17 +3218,6 @@ void PROconfig::RegisterBinnedUnconstrainedChildren(){
         // The parent itself never becomes a fit parameter, but marking it uniform lets the
         // generic prior-type query reject it everywhere a Gaussian prior would be assumed.
         m_mcgen_variation_prior_types[parent] = SplinePriorType::Uniform;
-
-        // <correlation> entries were parsed before this expansion, so check them here.
-        for(const auto &[a, b, rho] : m_mcgen_correlations){
-            const bool hits = (a == parent || b == parent ||
-                               std::find(children.begin(), children.end(), a) != children.end() ||
-                               std::find(children.begin(), children.end(), b) != children.end());
-            if(hits){
-                throw std::invalid_argument(std::string("binned_unconstrained systematic '") + parent +
-                    "' (or one of its per-bin parameters) cannot appear in a Gaussian <correlation> entry: " + a + " " + b);
-            }
-        }
 
         log<LOG_INFO>(L"%1% || binned_unconstrained systematic '%2%' -> %3% free per-bin parameters (%4%_bin0..%4%_bin%5%) in binning %6%, scale range [%7%, %8%], shared across subchannels %9%")
             % __func__ % parent.c_str() % nlocal % parent.c_str() % (nlocal - 1) % binning % range.first % range.second % names;

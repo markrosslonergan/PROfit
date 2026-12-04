@@ -55,7 +55,8 @@ namespace PROfit {
 
     size_t PROjectorPromoteCovariance(PROconfig &config, PROsyst &systs, size_t var_index,
                                       int num_decomp_knobs,
-                                      const std::vector<std::string> &keep_covariance) {
+                                      const std::vector<std::string> &keep_covariance,
+                                      bool drop_residual) {
         // Promoted set: every named covariance systematic not explicitly kept. Note the
         // "mcstat" covariance is not in covar_names (it is registered only in the internal
         // syst_map) and so is never promoted — correct, since it is diagonal and carries no
@@ -81,7 +82,7 @@ namespace PROfit {
 
         SystStruct ss(kPromotedName, 0);
         ss.num_decomp_knobs = num_decomp_knobs;
-        ss.include_resid_cov = true;
+        ss.include_resid_cov = !drop_residual;
         ss.binning = static_cast<int>(var_index);
 
         const size_t n_before = systs.GetNSplines();
@@ -145,8 +146,9 @@ namespace PROfit {
             if(systs.HasSyst(resid)) left.push_back(resid);
             if(left.empty()) return false;
             log<LOG_ERROR>(L"%1% || The poisson metric has no covariance term, but PROjector leaves these covariance "
-                    L"systematics unpromoted: %2%. Use --projector-knobs -1, no --projector-keep-cov, and "
-                    L"--exclude-systs for the MC-stat covariance (or a covariance metric: neyman/pearson/CNP).")
+                    L"systematics unpromoted: %2%. Use no --projector-keep-cov, --exclude-systs for the MC-stat "
+                    L"covariance, and --projector-drop-residual in the pre-fit to drop the modes that are not knobs "
+                    L"(its log states how much variance that is), or use a covariance metric: neyman/pearson/CNP.")
                 % __func__ % left;
             return true;
         }
@@ -163,6 +165,10 @@ namespace PROfit {
             log<LOG_ERROR>(L"%1% || --projector-prefit and --projector are mutually exclusive.") % __func__;
             return false;
         }
+        if(!config.m_mcgen_correlations.empty()) {
+            log<LOG_ERROR>(L"%1% || Currently PROjector and <correlation> do not work together. If you need it, contact Mark.") % __func__;
+            return false;
+        }
         // Every metric honors the config fit-region (active-bin) mask, so any of them is legal
         // here; Poisson additionally needs every covariance promoted (checked after promotion).
         const bool poisson = PROmetric::canonicalizeMetricName(chi2_name) == "poisson";
@@ -175,7 +181,7 @@ namespace PROfit {
             if(!PROjectorSelectChannels(config, pjconf.prefit_pattern, matched_channels)) return false;
 
             PROjectorPromoteCovariance(config, systs, config.i_prime,
-                                       pjconf.num_decomp_knobs, pjconf.keep_covariance);
+                                       pjconf.num_decomp_knobs, pjconf.keep_covariance, pjconf.drop_residual);
             if(poisson && poissonCovarianceLeftover(config, systs, pjconf.keep_covariance)) return false;
 
             // Fit region = the matched channels; the rest of the data is blinded.
@@ -226,9 +232,23 @@ namespace PROfit {
                 return false;
             }
             if(c.lndet != pjconf.lndet || c.frozen_cov != pjconf.frozen_cov) {
-                log<LOG_ERROR>(L"%1% || PROjector constraint was produced with --lndet %2% / --frozen-cov %3%, this run has %4% / %5%; the nuisance posterior is not transferable.")
+                log<LOG_ERROR>(L"%1% || PROjector constraint was produced with --lndet %2% / --fixed-cov %3%, this run has %4% / %5%; the nuisance posterior is not transferable.")
                     % __func__ % c.lndet % c.frozen_cov % pjconf.lndet % pjconf.frozen_cov;
                 return false;
+            }
+
+            // The posterior is over the eigenmode knobs as the pre-fit defined them.
+            const bool has_knobs = std::any_of(c.nuisance_names.begin(), c.nuisance_names.end(),
+                    [](const std::string &n) { return n.find("_decomp_knob_") != std::string::npos; });
+            if(has_knobs && c.promotion_version != PROsyst::kCov2SplineVersion) {
+                if(pjconf.force) {
+                    log<LOG_WARNING>(L"%1% || PROjector constraint uses covariance-to-spline version %2%, this build %3%: the eigenmode knobs (which modes, and their signs) are defined differently. Continuing because of --force.")
+                        % __func__ % c.promotion_version % PROsyst::kCov2SplineVersion;
+                } else {
+                    log<LOG_ERROR>(L"%1% || PROjector constraint uses covariance-to-spline version %2%, this build %3%: the eigenmode knobs (which modes, and their signs) are defined differently, so the stored posterior does not apply. Re-run the pre-fit.")
+                        % __func__ % c.promotion_version % PROsyst::kCov2SplineVersion;
+                    return false;
+                }
             }
 
             std::vector<size_t> matched_channels;
@@ -238,7 +258,7 @@ namespace PROfit {
             // same kept list. The eigendecomposition is deterministic, so the knob names
             // and responses reproduce the pre-fit's; the name check below is the proof.
             PROjectorPromoteCovariance(config, systs, config.i_prime,
-                                       c.num_decomp_knobs, c.keep_covariance);
+                                       c.num_decomp_knobs, c.keep_covariance, c.drop_residual);
             if(poisson && poissonCovarianceLeftover(config, systs, c.keep_covariance)) return false;
 
             if(systs.spline_names.size() != c.nuisance_names.size()) {
@@ -257,22 +277,20 @@ namespace PROfit {
             }
 
             // Install the pre-fit posterior: centers become the prior centers, the full
-            // covariance becomes a correlated external prior consumed by PROchi::Pull.
-            // spline_priors gets the marginal widths so any code that only looks at the
-            // diagonal (throws, pre-fit error bands, logging) stays consistent.
+            // covariance becomes the correlated prior of every metric's Pull and of every
+            // throw (SplinePriorCovariance / SplinePriorSampler). spline_priors carries the
+            // marginal widths for code that only reports the diagonal.
+            if(c.covariance.rows() != (Eigen::Index)c.nuisance_names.size() || c.covariance.cols() != c.covariance.rows()
+               || Eigen::LLT<Eigen::MatrixXd>(c.covariance.cast<double>()).info() != Eigen::Success) {
+                log<LOG_ERROR>(L"%1% || PROjector constraint covariance (%2% x %3%) is not a positive-definite matrix over its %4% nuisance parameters.")
+                    % __func__ % c.covariance.rows() % c.covariance.cols() % c.nuisance_names.size();
+                return false;
+            }
             systs.spline_centers = c.centers;
             Eigen::VectorXf widths = c.covariance.diagonal().array().max(1e-12f).sqrt();
             systs.spline_priors = widths;
             systs.has_external_prior_cov = true;
             systs.external_prior_cov = c.covariance;
-
-            // Fits (Pull) use the FULL correlated posterior; pseudo-experiment throws
-            // (FC, Brazil bands, adaptive FC) go through ThrowRestrictedSplinePull, which
-            // samples each nuisance's marginal N(center, sigma) only. Correlated throwing
-            // is a known limitation — flag it so FC coverage studies are read accordingly.
-            log<LOG_WARNING>(L"%1% || PROjector: nuisance THROWS (fc, brazil bands, pseudo-experiments) sample the "
-                    L"constrained posterior's marginal widths only; posterior correlations enter the chi2 pull "
-                    L"but are not sampled in throws.") % __func__;
 
             for(size_t i = 0; i < c.nuisance_names.size(); ++i) {
                 log<LOG_INFO>(L"%1% || PROjector prior %2% : center %3% width %4%")
@@ -465,6 +483,7 @@ namespace PROfit {
         c.prefit_pattern = pjconf.prefit_pattern;
         c.num_decomp_knobs = pjconf.num_decomp_knobs;
         c.keep_covariance = pjconf.keep_covariance;
+        c.drop_residual = pjconf.drop_residual;
         c.nuisance_names = systs.spline_names;
         c.centers = best_fit.segment(nphys, nsplines);
         c.covariance = Sigma;
@@ -474,7 +493,8 @@ namespace PROfit {
         c.prefit_chi2 = chi2;
         c.shape_only = metric.ShapeOnly();
         c.lndet = metric.GetConfig().m_covariance_options.lndet;
-        c.frozen_cov = metric.GetConfig().m_covariance_options.frozen;
+        c.frozen_cov = metric.GetConfig().m_covariance_options.fixed();
+        c.promotion_version = PROsyst::kCov2SplineVersion;
 
         log<LOG_INFO>(L"%1% || ############ PROjector pre-fit posterior summary ############") % __func__;
         int n_widened = 0;

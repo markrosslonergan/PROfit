@@ -12,6 +12,7 @@
  */
 #include "PROmodels/PROmodelSine.h"
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 
@@ -22,9 +23,22 @@ namespace PROfit {
 // ------------------------------------------------------------------
 
 PROsineModel::PROsineModel(const PROpeller &prop, const std::map<std::string,int> &parameter_map,
-                           const SineModelRecipe &recipe)
+                           const SineModelRecipe &recipe, const std::map<std::string,double> &options)
     : recipe_(recipe)
 {
+    for(const auto &[name, def] : recipe.options) {
+        auto it = options.find(name);
+        option_vals_.push_back(it == options.end() ? def : (float)it->second);
+    }
+    for(const auto &kv : options) {
+        bool known = false;
+        for(const auto &o : recipe.options) known = known || kv.first == o.first;
+        if(!known) {
+            log<LOG_ERROR>(L"%1% || <model> option %2% is not accepted by model %3%. Terminating.")
+                % __func__ % kv.first.c_str() % recipe.tag;
+            throw std::runtime_error("Unknown <model> option for sine-kernel model");
+        }
+    }
     J_ = recipe.channels.size();
     if(J_ == 0 || J_ > kMaxSineChannels) {
         log<LOG_ERROR>(L"%1% || Recipe %2% has %3% channels; must be 1..%4%. Terminating.")
@@ -79,6 +93,7 @@ PROsineModel::PROsineModel(const PROpeller &prop, const std::map<std::string,int
         }
     }
     build_param_index();
+    if(recipe.setup) recipe.setup(*this);
 
     log<LOG_INFO>(L"%1% || setting up sine-kernel model %2% with %3% params and %4% channels.")
         % __func__ % recipe.tag % nparams % J_;
@@ -100,6 +115,16 @@ float PROsineModel::channel_prob(size_t c, const Eigen::VectorXf &phys, float le
                                              : 1.0f - amp.A[c] * sinterm * sinterm;
 }
 
+float PROsineModel::cell_sin2(float freq, float le, float hw, float *ds2_dfreq) {
+    // <sin^2 x> = (1 - cos 2x sinc u)/2 over a uniform window of half-width hw in L/E
+    // (u = 2 freq hw), in double: x is large at high dmsq.
+    const double x2 = 2.0 * (double)freq * le;
+    double dS;
+    const double S = osc_sinc(2.0 * (double)freq * hw, ds2_dfreq ? &dS : nullptr);
+    if(ds2_dfreq) *ds2_dfreq = (float)(le * std::sin(x2) * S - std::cos(x2) * hw * dS);
+    return (float)(0.5 * (1.0 - std::cos(x2) * S));
+}
+
 Eigen::MatrixXf PROsineModel::get_probs(const Eigen::VectorXf &phys, const std::vector<std::vector<float>> &var_arrs) const {
     const auto &le_arr = var_arrs[0];
 
@@ -112,7 +137,17 @@ Eigen::MatrixXf PROsineModel::get_probs(const Eigen::VectorXf &phys, const std::
     // as [col0|col1|...] against H_combined (see FillSpectra, src/PROcess.cxx).
     Eigen::MatrixXf probs(le_arr.size(), J_);
 
+    // Underflow/overflow cells of the binned grid (hw > 0) are averaged over their spread.
+    const std::vector<float> *hw = &var_arrs == &phys_grid ? &phys_axes_hw[0] : nullptr;
+
     for(size_t i = 0; i < le_arr.size(); ++i) {
+        if(hw && (*hw)[i] > 0) {
+            const float s2 = cell_sin2(freq, le_arr[i], (*hw)[i], nullptr);
+            for(size_t c = 0; c < J_; ++c)
+                probs(i, c) = forms_[c] == ProbForm::Null ? 1.0f
+                            : forms_[c] == ProbForm::Appearance ? amp.A[c] * s2 : 1.0f - amp.A[c] * s2;
+            continue;
+        }
         const float sinterm = std::sin(freq * le_arr[i]);
         for(size_t c = 0; c < J_; ++c) {
             switch(forms_[c]) {
@@ -142,8 +177,18 @@ std::vector<Eigen::MatrixXf> PROsineModel::get_probs_grad(const Eigen::VectorXf 
     const bool hoisted = (recipe_.grad_style == GradStyle::HoistedPhase);
 
     std::vector<Eigen::MatrixXf> grads(nparams, Eigen::MatrixXf::Zero(le_arr.size(), J_));
+    const std::vector<float> *hw = &var_arrs == &phys_grid ? &phys_axes_hw[0] : nullptr;
     for(size_t i = 0; i < le_arr.size(); ++i) {
         const float le = le_arr[i];
+        if(hw && (*hw)[i] > 0) {
+            float ds2;
+            const float s2 = cell_sin2(freq, le, (*hw)[i], &ds2);
+            for(uint8_t c : osc_channels_)
+                grads[0](i, c) = jac.Cdm[c] * ds2 * k * jac.ddm;
+            for(const SineGradEntry &e : recipe_.grad_entries)
+                grads[e.param](i, e.channel) = jac.pre[e.param][e.channel] * s2 * jac.post[e.param][e.channel];
+            continue;
+        }
         const float x = freq * le;
         const float sinterm = std::sin(x);
         const float s2 = sinterm * sinterm;
@@ -777,6 +822,211 @@ SineModelRecipe make_3p1_3C(bool with_nc) {
     return r;
 }
 
+/// SBL_3+1_nueeff: 3+1 reparameterised around the effective BNB nu_e amplitude,
+/// nueeff_amp. Everything is written in the oscillation amplitudes the channels use,
+/// sinsq2thee = sin^2 2theta_ee and sinsq2thmue = sin^2 2theta_mue; every symbol below
+/// is spelled as the variable that holds it in the code.
+///
+/// WHAT nueeff_amp IS. The BNB nu_e sample is intrinsic nu_e that survive plus nu_mu
+/// that appear as nu_e. With S = sin^2(Delta m^2_41 L / 4E):
+///     N_obs(nue) = N_beam(nue) P_ee + N_beam(numu) P_mue
+///                = N_beam(nue) (1 - sinsq2thee S) + N_beam(numu) sinsq2thmue S
+///     [N_obs(nue) - N_beam(nue)] / N_beam(nue)
+///                = (amp_ratio * sinsq2thmue - sinsq2thee) S,
+/// with amp_ratio = N_beam(numu)/N_beam(nue) ~ 200 for the BNB. The bracket is
+///     nueeff_amp = amp_ratio * sinsq2thmue - sinsq2thee.
+///
+/// THE PHYSICAL REGION. In 3+1, sinsq2thee = sin^2 2theta_14 and
+/// sinsq2thmue = sin^2 2theta_14 sin^2 theta_24, so the physical points are exactly
+/// the triangle
+///     0 <= sinsq2thmue <= sinsq2thee <= 1
+/// (sin^2 theta_24 = sinsq2thmue / sinsq2thee runs over [0,1]). Its corners give
+/// nueeff_amp in [-1, amp_ratio - 1].
+///
+/// WHY (nueeff_amp, f14) IS A GOOD COORDINATE SYSTEM. nueeff_amp is linear in the two
+/// amplitudes, so fixing it picks a straight line,
+///
+///     sinsq2thmue = (nueeff_amp + sinsq2thee) / amp_ratio,
+///
+/// and points on it are labelled by sinsq2thee alone. Which sinsq2thee keep the point
+/// inside the triangle?
+///     sinsq2thmue <= sinsq2thee  <=>  sinsq2thee >= nueeff_amp / (amp_ratio - 1)
+///     sinsq2thmue >= 0           <=>  sinsq2thee >= -nueeff_amp
+/// (for nueeff_amp > 0 only the first can bind, for nueeff_amp < 0 only the second).
+/// So the line crosses the triangle in ONE segment, sinsq2thee in [min_sinsq2thee, 1]:
+///     min_sinsq2thee = nueeff_amp / (amp_ratio - 1)   (nueeff_amp > 0),
+///     min_sinsq2thee = -nueeff_amp                    (nueeff_amp < 0).
+/// At nueeff_amp = 0 the line is sinsq2thmue = sinsq2thee / amp_ratio, starting at the
+/// origin: min_sinsq2thee = 0, and the whole segment sinsq2thee in (0, 1] is physical
+/// (nu_e appearance and disappearance cancel in the BNB nu_e sample, but nu_mu
+/// disappearance does not vanish).
+///
+/// Any one-to-one map of a fixed box [0,1] onto that segment is a valid complementary
+/// parameter: no constraint is needed, no point of the box is wasted, and nothing
+/// physical is missed. We use the map that is linear in log sinsq2thee
+/// (min_sinsq2thee can be many decades below 1, e.g. 5e-6 at nueeff_amp = 1e-3, and
+/// log spacing spreads those decades evenly). A log map needs a lower end above 0, so
+/// the lower end is floored at kFloorSinsq2thee = 1e-12:
+///
+///     lower_sinsq2thee = max(min_sinsq2thee, kFloorSinsq2thee),
+///     sinsq2thee  = lower_sinsq2thee^(1 - f14) = exp((1 - f14) * log_lower_sinsq2thee),
+///     sinsq2thmue = (nueeff_amp + sinsq2thee) / amp_ratio,        f14 in [0,1]
+///
+/// (the name f14 because sinsq2thee = sin^2 2theta_14). The floor only drops points
+/// with sinsq2thee < 1e-12, which no experiment can see, and it makes nueeff_amp = 0 an
+/// ordinary value: there f14 runs along the whole cancellation line. f14 = 1 gives
+/// sinsq2thee = 1; f14 = 0 gives the lower end of the segment: on the triangle's edge
+/// sinsq2thmue = sinsq2thee (nueeff_amp > 0) or sinsq2thmue = 0, pure nu_e disappearance
+/// (nueeff_amp < 0), or, when the floor is active (|nueeff_amp| <~ 1e-12 * amp_ratio),
+/// sinsq2thee = 1e-12, i.e. no oscillation for any practical purpose. Together,
+/// (nueeff_amp, f14) <-> (sinsq2thee, sinsq2thmue) is one-to-one on the whole triangle
+/// (minus sinsq2thee < 1e-12), so a scan in (nueeff_amp, dmsq) that profiles f14 is
+/// exactly the 3+1 profile over every physical point with that nueeff_amp.
+///
+/// nu_mu disappearance needs |U_mu4|^2, which is not a function of nueeff_amp alone:
+///     |U_e4|^2  = (1 - sqrt(1 - sinsq2thee)) / 2 = sinsq2thee / (2 (1 + sqrt(1 - sinsq2thee))),
+///     |U_mu4|^2 = sinsq2thmue / (4 |U_e4|^2),
+///     sin^2 2theta_mumu = 4 |U_mu4|^2 (1 - |U_mu4|^2).
+///
+/// Parameters (internal space):
+///   0 dmsq          log10 Delta m^2.
+///   1 asinh_nueeff  asinh(nueeff_amp / amp_linthresh): a smooth symlog (linear for
+///                   |nueeff_amp| << amp_linthresh, ~log beyond), so a linear axis in
+///                   ROOT plots shows both signs and many decades. Bounds
+///                   [asinh(-1/amp_linthresh), asinh((amp_ratio-1)/amp_linthresh)], i.e.
+///                   nueeff_amp in [-1, amp_ratio - 1], the whole triangle.
+///   2 f14           the complementary parameter above (profile it).
+///
+/// Defaults: asinh_nueeff = asinh(-kFloorSinsq2thee / amp_linthresh), f14 = 0, which
+/// gives sinsq2thee = 1e-12 and sinsq2thmue = 0 (so |U_mu4|^2 = 0): no oscillation.
+/// (asinh_nueeff = 0 is not the null: nueeff_amp = 0 is the cancellation line, where
+/// f14 = 0 gives sinsq2thmue = sinsq2thee / amp_ratio, i.e. |U_mu4|^2 ~ 1/(amp_ratio)
+/// and nu_mu disappearance.)
+///
+/// Note nueeff_amp >= 0 always needs sinsq2thmue >= sinsq2thee / amp_ratio, i.e.
+/// sin^2 theta_24 >= 1/amp_ratio, so any point with sinsq2thee not tiny there carries
+/// nu_mu disappearance of roughly 2/amp_ratio to 4/amp_ratio; that is physics, not the
+/// parameterisation. The map has a kink where the floor switches on
+/// (min_sinsq2thee = 1e-12); away from it, d sinsq2thee / d nueeff_amp
+/// = (1 - f14) sinsq2thee / nueeff_amp.
+/// XML options: amp_ratio (default 200), amp_linthresh (default 1).
+SineModelRecipe make_3p1_nueeff() {
+    // Floor on the lower end of the sinsq2thee segment (see "nueeff_amp = 0" above).
+    static constexpr double kFloorSinsq2thee = 1e-12;
+    SineModelRecipe r;
+    r.tag = "SBL_3+1_nueeff";
+    r.params = {
+        {"dmsq", "#Deltam^{2}", "eV^{2}", true, -2.0f, 2.0f, -2.0f},
+        // Bounds and default are replaced in setup from the options; table values are A=200, L=1.
+        {"asinh_nueeff", "sinh^{-1}(x_{e}^{eff}/L)", "", false, -0.8813736f, 5.9914646f, 0.0f},
+        {"f14", "f_{14}", "", false, 0.0f, 1.0f, 0.0f},
+    };
+    r.channels = {{"null", ProbForm::Null}, {"mumu", ProbForm::Disappearance},
+                  {"mue", ProbForm::Appearance}, {"ee", ProbForm::Disappearance}};
+    r.grad_entries = {{1, 1}, {2, 1}, {1, 2}, {2, 2}, {1, 3}, {2, 3}};
+    r.grad_style = GradStyle::HoistedPhase;
+    r.options = {{"amp_ratio", 200.0f}, {"amp_linthresh", 1.0f}};
+    r.setup = [](PROsineModel &m) {
+        const float amp_ratio = m.option(0), amp_linthresh = m.option(1);
+        if(!(amp_ratio > 1.0f) || !(amp_linthresh > 0.0f)) {
+            log<LOG_ERROR>(L"%1% || SBL_3+1_nueeff needs amp_ratio > 1 and amp_linthresh > 0 (got %2%, %3%). Terminating.")
+                % __func__ % amp_ratio % amp_linthresh;
+            throw std::runtime_error("SBL_3+1_nueeff: bad options");
+        }
+        m.lb(1) = std::asinh(-1.0f / amp_linthresh);
+        m.ub(1) = std::asinh((amp_ratio - 1.0f) / amp_linthresh);
+        // Default: the no-oscillation point (sinsq2thee = kFloorSinsq2thee, sinsq2thmue = 0
+        // at f14 = 0; see "Defaults" above).
+        m.default_val(1) = (float)std::asinh(-kFloorSinsq2thee / amp_linthresh);
+        log<LOG_INFO>(L"%1% || SBL_3+1_nueeff: nueeff_amp = %2%*sinsq2thmue - sinsq2thee, asinh_nueeff = asinh(nueeff_amp/%3%) in [%4%, %5%] (nueeff_amp in [-1, %6%])")
+            % __func__ % amp_ratio % amp_linthresh % m.lb(1) % m.ub(1) % (amp_ratio - 1.0f);
+    };
+
+    // Oscillation amplitudes and |U_mu4|^2, with their derivatives w.r.t. the internal
+    // parameters; array index p: 1 = asinh_nueeff, 2 = f14 (0 unused). Follows the
+    // derivation above. Computed in double: lower_sinsq2thee can span many decades.
+    struct Mix {
+        float sinsq2thee = 0, sinsq2thmue = 0, Um4sq = 0;
+        float d_sinsq2thee[3] = {}, d_sinsq2thmue[3] = {}, d_Um4sq[3] = {};
+    };
+    auto mix = [](const PROsineModel &m, const Eigen::VectorXf &phys) {
+        const double amp_ratio = m.option(0), amp_linthresh = m.option(1);
+        const double asinh_nueeff = phys(1);
+        const double f14 = std::clamp((double)phys(2), 0.0, 1.0);
+        const double nueeff_amp = amp_linthresh * std::sinh(asinh_nueeff);
+        const double d_amp_d_asinh = amp_linthresh * std::cosh(asinh_nueeff);
+        const bool amp_positive = nueeff_amp > 0;
+        Mix r;
+
+        // Where the line of constant nueeff_amp enters the triangle (0 at nueeff_amp = 0),
+        // floored at kFloorSinsq2thee so the log map is defined everywhere.
+        const double min_sinsq2thee = std::min(1.0, amp_positive ? nueeff_amp / (amp_ratio - 1.0)
+                                                                 : -nueeff_amp);
+        const bool floor_active = min_sinsq2thee < kFloorSinsq2thee;
+        const double lower_sinsq2thee = floor_active ? kFloorSinsq2thee : min_sinsq2thee;
+        const double log_lower_sinsq2thee = std::log(lower_sinsq2thee);   // <= 0
+        const double sinsq2thee = std::exp((1.0 - f14) * log_lower_sinsq2thee);
+        // The definition nueeff_amp = amp_ratio * sinsq2thmue - sinsq2thee, solved for
+        // sinsq2thmue. (Rounding can make it a hair below 0 at the lower end of the
+        // segment when nueeff_amp < 0; it is clamped to [0, sinsq2thee] below.)
+        const double sinsq2thmue = (nueeff_amp + sinsq2thee) / amp_ratio;
+        // Unfloored, lower_sinsq2thee is proportional to |nueeff_amp| on both sides, so
+        // d(log_lower_sinsq2thee)/d(nueeff_amp) = 1/nueeff_amp; floored, it is constant.
+        const double d_log_lower_d_amp = floor_active ? 0.0 : 1.0 / nueeff_amp;
+        const double d_sinsq2thee_d_amp = (1.0 - f14) * sinsq2thee * d_log_lower_d_amp;
+        const double d_sinsq2thee_d_f14 = -log_lower_sinsq2thee * sinsq2thee;
+        const double d_sinsq2thmue_d_amp = (1.0 + d_sinsq2thee_d_amp) / amp_ratio;
+        const double d_sinsq2thmue_d_f14 = d_sinsq2thee_d_f14 / amp_ratio;
+
+        // |U_mu4|^2 = sinsq2thmue * Um4sq_per_sinsq2thmue, where
+        // Um4sq_per_sinsq2thmue = 1/(4|U_e4|^2) = (1 + cos2th14) / (2 sinsq2thee).
+        const double cos2th14 = std::sqrt(std::max(0.0, 1.0 - sinsq2thee));
+        const double Um4sq_per_sinsq2thmue = (1.0 + cos2th14) / (2.0 * sinsq2thee);
+        const double Um4sq = sinsq2thmue * Um4sq_per_sinsq2thmue;
+        // d(Um4sq_per_sinsq2thmue)/d(sinsq2thee); the 1/cos2th14 piece is dropped at
+        // sinsq2thee = 1, where it diverges.
+        const double d_Um4sq_per_d_sinsq2thee =
+            -((cos2th14 > 0.0 ? sinsq2thee / cos2th14 : 0.0) + 2.0 * (1.0 + cos2th14))
+            / (4.0 * sinsq2thee * sinsq2thee);
+
+        const double d_sinsq2thee[3]  = {0.0, d_sinsq2thee_d_amp * d_amp_d_asinh, d_sinsq2thee_d_f14};
+        const double d_sinsq2thmue[3] = {0.0, d_sinsq2thmue_d_amp * d_amp_d_asinh, d_sinsq2thmue_d_f14};
+        r.sinsq2thee  = (float)sinsq2thee;
+        r.sinsq2thmue = (float)std::clamp(sinsq2thmue, 0.0, sinsq2thee);
+        r.Um4sq       = (float)std::clamp(Um4sq, 0.0, 1.0);
+        for(int p = 1; p <= 2; ++p) {
+            r.d_sinsq2thee[p]  = (float)d_sinsq2thee[p];
+            r.d_sinsq2thmue[p] = (float)d_sinsq2thmue[p];
+            r.d_Um4sq[p] = (float)(Um4sq_per_sinsq2thmue * d_sinsq2thmue[p]
+                                   + sinsq2thmue * d_Um4sq_per_d_sinsq2thee * d_sinsq2thee[p]);
+        }
+        return r;
+    };
+    r.amps = [mix](const PROsineModel &m, const Eigen::VectorXf &phys, SineAmps &a) {
+        const Mix w = mix(m, phys);
+        a.dmsq = m.maybe_convert_log("dmsq", phys(0));
+        a.A[1] = 4.0f * w.Um4sq * (1.0f - w.Um4sq);       // sin^2 2theta_mumu
+        a.A[2] = w.sinsq2thmue;                           // sin^2 2theta_mue
+        a.A[3] = w.sinsq2thee;                            // sin^2 2theta_ee
+    };
+    r.jacs = [mix](const PROsineModel &m, const Eigen::VectorXf &phys, SineJacs &j) {
+        const Mix w = mix(m, phys);
+        const float dmsq = m.maybe_convert_log("dmsq", phys(0));
+        j.dmsq = dmsq;
+        j.ddm = LN10 * dmsq;
+        j.Cdm[1] = -4.0f * w.Um4sq * (1.0f - w.Um4sq);
+        j.Cdm[2] = w.sinsq2thmue;
+        j.Cdm[3] = -w.sinsq2thee;
+        for(int p = 1; p <= 2; ++p) {
+            j.pre[p][1] = -4.0f * (1.0f - 2.0f * w.Um4sq) * w.d_Um4sq[p];
+            j.pre[p][2] = w.d_sinsq2thmue[p];
+            j.pre[p][3] = -w.d_sinsq2thee[p];
+            for(int c = 1; c <= 3; ++c) j.post[p][c] = 1.0f;
+        }
+    };
+    return r;
+}
+
 /// SBL_2flav_nudis_NC (legacy NCdisapp): independent phenomenological NC-deficit
 /// amplitudes for nu_mu and nu_e.
 /// No joint unitarity constraint links the two amplitudes — intended for
@@ -849,6 +1099,7 @@ const SineModelRecipe *find_sine_recipe(const std::string &tag) {
         add(make_3p1_3A(false));
         add(make_3p1_3B(false));
         add(make_3p1_3C(false));
+        add(make_3p1_nueeff());
         add(make_3p1(true));
         add(make_3p1_angles(true));
         add(make_3p1_3A(true));

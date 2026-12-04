@@ -236,8 +236,11 @@ Three things to keep in mind:
 </channel>
 ```
 
-Each `<bins>` entry is one *variable*, numbered from 0 in the order they appear
-(any `<bins2D>` entries come first, then the 1D `<bins>`). With no `fit=`
+Each `<bins>` entry is one *variable*, numbered from 0 in the order they appear.
+Any `<bins2D>` entries are numbered first, so they must also be *written* first:
+a `<bins2D>` after a `<bins>` in the same channel is a fatal error. That keeps
+the numbers used by `variable_index=`, `binning="varN"`, `xvar=`/`yvar=` and
+`--fit-variable` equal to the order you read in the XML. With no `fit=`
 attribute anywhere, the **first** entry is the fitting variable (reconstructed
 energy here); the rest are extra binnings that PROfit tracks and plots for you
 (`plot="false"` suppresses plotting of a variable, useful for the 200-bin
@@ -301,6 +304,26 @@ tells the model which channel variable holds true L/E (variable index 1,
 i.e. the second `<bins>` entry). The XML model block is pure bookkeeping —
 the actual oscillation logic lives in `PROmodel.h`.
 
+**Cover every event with the kinematic binning.** In the default binned mode the
+model evaluates oscillation probabilities once per truth bin of that variable,
+not once per event. An event whose true L/E lies outside the `<bins>` range
+(here: above 2.5 km/GeV, i.e. far-detector events below ~0.24 GeV) has no truth
+bin. Such events go into an **underflow or overflow cell** of their subchannel.
+These cells are internal to the model: they do not change the binning, plots or
+caches. A cell is evaluated at its events' weighted mean L/E. The sine-kernel
+SBL models and `LBL_3+1-vacuum_angles` also average it over the events' spread
+(see `bin_average=` in the model appendix). This is only a safety net: one cell
+cannot follow how the tail's oscillation varies across reco bins, so the lowest
+or highest reco bins can still be off by several percent. PROfit warns when more
+than 0.1% of a subchannel's MC weight lands in cells and says which edge to move
+and how far, e.g. `raise the upper edge of variable 1's <bins> from 2.5 to above
+5.249`. Follow it until the warning goes away. The visible-decay models
+(`SBL_3+1+decay_vis1/2`) need a uniform truth grid and get no cells: events
+outside their binning are left out, with a warning. Before 2026-11-19, every
+model dropped these events from binned predictions, though `--event-by-event`
+kept them. On this config that made the lowest far-detector bins up to ~65%
+low.
+
 ### MC files and branches
 
 ```xml
@@ -330,6 +353,13 @@ channel, **in order**. `<friend>` trees carry the systematic weight branches
 (multisigma/multisim/variation trees). Branches with
 `incl_systematics="false"` (the cosmics here) get no systematic variations
 at all.
+
+`additional_weight` is another name for `weight_1`, and a branch can carry
+more: `weight_2`, `weight_3`, … are multiplied in. A systematic (or a
+`<DetVarSection>`) can then use only some of them with
+`include_only_weights="1,3"` (counted from 1), for example to keep a
+correction weight out of that systematic's universes. This replaces the old
+`<WeightMaps>` block, which is now refused at XML parse.
 
 Three MCFile details worth knowing: `filename` can be a single ROOT file, a
 **TChain wildcard** (any name containing `.root` is handed to `TChain::Add`,
@@ -392,26 +422,43 @@ The `<allowlist>` attributes:
 * `binning` — which variable's bins the systematic response is built on
   (`var0`, `var1`, ... in the order of the `<bins>`/`<variable>` entries; the
   default, `reco`, means *the fitting variable*, so it follows `fit="true"`).
-  E.g. cross-section splines are often better built in true energy, detector
-  systematics in the reco variable. Note this default is baked into
-  `_syst.bin` at `process` time: if you later switch the fitting variable, an
-  unqualified systematic keeps the binning it was built with. Write
-  `binning="varN"` explicitly if you want that pinned down.
+  **Keep every spline in the fitting variable**, cross-section and flux knobs
+  included. In the default binned mode, a spline binned in another variable
+  (true energy, say) is turned into one factor per fit bin by averaging it
+  through the *unoscillated* migration matrix. It keeps the
+  oscillation-dependent error a fit-variable spline has and adds a second
+  error, present even with no oscillation, that smears the knob's
+  reco-energy shape. Another binning only does better with `--event-by-event`
+  and a response that depends on true energy alone. Two exceptions are
+  legitimate: a parameter *defined* in another variable (the
+  `binned_unconstrained` free flux in true energy, below), and `flux`-tagged
+  splines of the visible-decay models, which must be binned in true energy.
+  The derivation is in `docs/best_practices/PROfit_best_practices.pdf`
+  (section 7.2). The default is baked into `_syst.bin` at `process` time: if
+  you later switch the fitting variable, re-run `process` so unqualified
+  systematics are rebuilt in the new one.
 * `knobvals` — for splines, the knob values if not stored in the file, as a
   space-separated list (default `-3 -2 -1 0 1 2 3`).
 * `prior=` / `center=` — override the default N(0,1) Gaussian pull;
-  `<correlation>` blocks make spline priors correlated.
+  `<correlation>` blocks make spline priors correlated (see
+  [Correlated priors](#correlated-spline-priors-correlation) below).
 * `prior_type="gaussian|uniform"` — `uniform` (spline type only) removes the
   Gaussian pull entirely: the parameter floats freely inside its
   `restrict="lo,hi"` range, which becomes **mandatory** (and `prior=`,
   `center=`, and `<correlation>` entries are forbidden for it). Use it for
   a genuinely unconstrained scale factor you want measured, not pulled.
-  FC/Brazil/fc-adaptive pseudo-experiment throws draw such splines flat
-  over the `restrict` range, matching the prior. (PROplot's pre-fit band
-  still throws them as N(0,1); that is display only.)
+  Every throw of the prior (FC/Brazil/fc-adaptive pseudo-experiments and the
+  pre-fit error band) draws such splines flat over the `restrict` range,
+  matching the prior.
 * `mode="covariance_to_spline"` with `num_decomp_knobs=` promotes a
   covariance to its leading eigenmode splines (the same machinery PROjector
-  uses — see section 9). `restrict` bounds a spline's allowed range.
+  uses — see section 9). A mode becomes a knob when its eigenvalue is above
+  1e-4 of the largest one, and `num_decomp_knobs=N` keeps only the top N of
+  those. Nothing is dropped: every other mode stays in the fit as the
+  covariance `<name>_resid_cov` (unless `include_resid_cov="false"`, which
+  warns how much variance it discards). The log reports the share of the
+  variance carried by the knobs and by the residual. `restrict` bounds a
+  spline's allowed range.
 * `apply_to_subchannel="pattern"` — restrict ANY systematic to the
   subchannels whose fullname matches the pattern (same unanchored-regex
   matching as `norm`/`flat` — plain substrings work as-is, e.g.
@@ -586,8 +633,8 @@ sees. Notes:
   (this now also holds for plain `covariance_to_spline`); `--fix` and
   `--inject-systs` take the `_decomp_knob_<k>` names; a consumed source entry
   is no longer a fit object, so its own name resolves nowhere;
-* the usual uniform-spline caveat: PROplot's pre-fit band throws these knobs
-  as N(0,1) (not meaningful); FC/Brazil throws draw them flat over the knob box.
+* like every uniform spline, these knobs are thrown flat over the knob box,
+  by FC/Brazil and by the pre-fit band alike.
 
 ### Asymmetric errors from histogram sources: `<HistVarFiles>`
 
@@ -661,6 +708,56 @@ Subcommands:
   proletariat  Stage, tar, and submit grid jobs (section 12).
 ```
 
+### Correlated spline priors: `<correlation>`
+
+```xml
+<correlation>multisigma_SBND_POT multisigma_ICARUSRun4_POT 0.33</correlation>
+```
+
+`<correlation>` is a top-level element (a sibling of `<systematics>`), one per
+pair: two systematic names (the XML names, not plotnames) and the correlation
+coefficient ρ. The prior on those splines becomes a multivariate Gaussian
+N(c, Σ) with Σ_ij = ρ_ij σ_i σ_j; pairs that are not listed are uncorrelated.
+
+The entries are checked when the XML is read, and PROfit refuses the config
+unless:
+
+* |ρ| < 1, no spline is paired with itself, and each pair appears once;
+* both names are `spline`, `norm`, `hist1d`, `hist2d` or `explicit_spline`
+  systematics with a Gaussian prior of width > 0 — the types whose XML name is
+  itself the fit parameter. Covariance-type systematics, `spline_to_covariance`,
+  the `*_to_spline` eigenmode knobs, `binned_unconstrained` and uniform priors
+  cannot be correlated;
+* together they form a valid correlation matrix (positive definite). Pairwise
+  |ρ| < 1 is not enough: ρ(A,B) = ρ(B,C) = 0.9 forces ρ(A,C) > 0.62.
+
+Where the correlations act:
+
+* **The fit**: the pull term of every metric is (θ − c)ᵀ Σ⁻¹ (θ − c).
+* **Every throw of the prior**: FC, fc-adaptive and Brazil pseudo-experiments,
+  `--pseudo-experiment` and the pre-fit error band draw correlated splines
+  jointly from N(c, Σ), truncated to their fit ranges. A spline fixed with
+  `--fix` (or held with `--inject-systs` in `--pseudo-experiment`) keeps its
+  value, and its partners are drawn from the prior conditional on it.
+* **`plot`**: the covariance pages and the χ²/nbins labels include the
+  covariance between correlated pairs, computed exactly. The per-systematic
+  breakdown curves stay per systematic; their "Sum" line includes the
+  correlations.
+* **Excluding one spline of a pair** (`--exclude-systs`) drops the pair; the
+  other spline keeps its marginal prior, which is exact.
+
+The log lists each block of splines thrown together and the fraction of its
+prior inside the fit ranges. The truncation applies to the whole block at once
+(exact rejection sampling), so a block whose ranges keep less than 0.1% of its
+prior cannot be thrown: PROfit refuses to run and names the splines whose range
+lies within 1σ of the centre, typically one-sided splines (knob range [0, 1],
+centre 0). Widen their `restrict=` range or loosen the correlations that tie
+them together.
+
+Correlations are not part of the config hash, so adding or changing one needs
+no re-`process`. FC outputs record `prior_throw: joint` in `fc_meta`. PROjector
+cannot currently be combined with `<correlation>` (see the PROjector section).
+
 ### Tags, outputs, and the binary cache
 
 - `-t/--tag TUT` names one *processing* of the ROOT files. The first time any
@@ -725,11 +822,11 @@ through the oscillation models and splines, *plus* the exact
 covariance-scaling term the old Gauss-Newton `-lin` modes dropped): as
 accurate as `central-full` at the cost of roughly one evaluation, so it is
 the right choice for scans *and* publication runs. It applies to the
-`neyman`, `pearson` and `poisson` binned strategies (for `pearson` it also
-differentiates the prediction-valued statistical variance); `CNP` and
-`--eventbyevent` automatically
-fall back to `central-lin` (`pearson` with `--eventbyevent` to
-`one-sided-full`: its statistical variance IS the prediction, so the term
+`neyman`, `pearson`, `CNP` and `poisson` binned strategies (for `pearson` and
+`CNP` it also differentiates the prediction-valued statistical variance);
+`--event-by-event` automatically
+falls back to `central-lin` (`pearson` and `CNP` with `--event-by-event` to
+`one-sided-full`: their statistical variance moves with the prediction, so the term
 Gauss-Newton drops is first-order and the lin modes can stall), each with
 a one-time warning. `central-full` remains
 the finite-difference gold standard for cross-checks (and `scale-test
@@ -757,6 +854,14 @@ interleaves and can be hard to read.
 
 `-n/--nthread N` parallelizes all fitting code. `-m/--max N` truncates the
 MC event loop (quick tests only).
+
+A few less common global flags: `--no-xrootd` reads `/pnfs` paths as local
+files instead of rewriting them to XRootD URLs; `--syst-throws N` sets the
+number of throws per spline for the few spline-to-covariance conversions that
+have no closed form (visible-decay models and `spline_cross_quad` groups;
+default 500); `--legend-counts` appends each stacked subchannel's event count
+to its legend entry; and `--data-mc-ratio` makes the ratio panel of `global`
+and `profile` spectra data over pre-fit MC instead of data over the best fit.
 
 ### Keeping the arguments in a file: `--config`
 
@@ -806,6 +911,29 @@ PROfit --config tut_profile.toml -n 16 -o probe_v2  # command line overrides the
   one thread. The first log line echoes the xml, tag, output and nthread
   PROfit actually picked up, which is a quick check.
 
+### Benchmarks and self-checks: `scale-test`
+
+`scale-test` times the hot paths (FillSpectra, the metric, its gradient, a
+fit) and carries the built-in self-checks. `--tests` picks what runs; the
+default is the timing set. The checks are opt-in: `gradcheck` compares every
+gradient mode with central finite differences, `gradmodes` runs matched-seed
+fits per preset and gradient mode, `priorthrow` validates the spline-prior
+sampler, and `cov2spline` checks that covariance-to-spline knobs plus the
+residual reproduce the input covariance. `-N` is the base call count
+(FillSpectra N, metric N/10, fits N/100; default 1000). For `gradmodes`,
+`--grad-presets` restricts the presets compared, `--throw-systs` throws full
+pseudo-experiments instead of Poisson-only data, and `--throw-phys` draws each
+universe's true physics point at random inside the fit bounds.
+
+### `mcmc` (work in progress)
+
+The standalone `mcmc` subcommand is a work in progress and not fully
+functional yet: do not use it for results. It runs Metropolis chains over all
+parameters and writes them to `<tag>_<out>_PROMCMC_chains.root`. `--nchains N`
+sets the number of chains, `--hmc` switches to an experimental Hamiltonian
+sampler, and `--vars` is accepted but ignored. The post-fit MCMC inside
+`global` and `profile` (section 6) is separate, and is the supported one.
+
 ---
 
 # 4. Subcommand `process` — loading your files
@@ -830,6 +958,8 @@ Options:
   --with-splines              Include graphs of splines in output.
   --with-covar                Include the covariance/correlation matrix plots
                               (off by default since v3.0 — they are the slow part).
+  --with-subcovar             As --with-covar, plus the uncollapsed (per-subchannel)
+                              matrices. Slow, and the PDF gets very large.
   --no-frac-syst              Skip the fractional-systematics breakdown PDFs.
   --band-throws INT [2500]    Number of throws used to build the error band.
   --bkg-subtract TEXT         Pattern (unanchored regex; plain substrings work);
@@ -1056,7 +1186,8 @@ Every fit in PROfit is a three-stage pipeline:
 The default `grad-*` presets (below) rebalance this pipeline around the
 analytic gradient: the Latin hypercube samples **physics parameters only**
 (`latin_phys_only` — nuisances start at their centers, where the pull term
-puts them anyway), the particle-swarm stage is effectively disabled (one
+puts them anyway; a model with no physics parameters, where every fitted
+parameter is a spline, samples all of them instead), the particle-swarm stage is effectively disabled (one
 iteration), and the budget goes into **many L-BFGS-B multistarts** instead —
 with the exact gradient, local descents are cheap and reliable enough that
 they beat swarm exploration. The classic three-stage behavior is still
@@ -1182,68 +1313,85 @@ covariance and Gaussian pulls; `pearson` is the textbook Pearson χ², with
 the statistical variance instead the *predicted* count μ at the current
 parameter point (zero-data bins are kept); `CNP` swaps the statistical
 variance for the combined
-Neyman-Pearson form `3/(1/d + 2/μ)` ([X. Ji et al.](https://arxiv.org/pdf/1903.07185))
-and is the **recommended** choice whenever bins can be low-statistics;
+Neyman-Pearson form `3/(1/d + 2/μ)` ([X. Ji et al.](https://arxiv.org/pdf/1903.07185)),
+μ being the prediction at the tested point (nuisance pulls included; `μ/2` in
+a zero-data bin), and is the **recommended** choice whenever bins can be low-statistics;
 `poisson` is the Baker-Cousins likelihood-ratio sum. It has no covariance
 term, so it is a fatal error to run it with any covariance-type systematic
 (MC-stat included) still selected: remove them with `--exclude-systs`. Under
 PROjector every covariance must be promoted (`--projector-knobs -1`, no
-`--projector-keep-cov`). The legacy
+`--projector-keep-cov`); modes too small to be knobs stay as
+`PROjector_cov_resid_cov`, which `poisson` refuses as well, so the pre-fit
+needs `--projector-drop-residual` (the log states the variance it drops). The legacy
 spellings `PROchi`, `PROCNP`, and `Poisson` still work as deprecated
 aliases (mapping to `neyman`/`CNP`/`poisson` with a one-time warning).
-`neyman`, `pearson` and `poisson` have the closed-form analytic gradient
-(and the `grad-*` preset defaults); `CNP` falls back to `central-lin` and
-uses the legacy `good`/`fast` presets (with `--frozen-cov` it has the
-analytic gradient too). Adding a
+All four have the closed-form analytic gradient (and the `grad-*` preset
+defaults). Before 2026-11-23 `CNP` took μ from the physics-only central value
+(every spline at 0), had no analytic gradient and fell back to `central-lin`
+with the `good`/`fast` presets; its results, FC files and PROjector
+constraints from then are not comparable. Adding a
 new metric
 is deliberately easy — they all implement the same `PROmetric` interface.
 
-### ln det M and a frozen covariance (`--lndet`, `--frozen-cov`)
+### Variable or fixed covariance, and ln det M (`--variable-cov`, `--fixed-cov`, `--lndet`)
 
 For Gaussian data, −2 ln L = rᵀM⁻¹r + ln det M + const. The covariance
 metrics (`neyman`, `pearson`, `CNP`) minimise only the first term, which is
-exact when M is the same for every hypothesis. But PROfit rebuilds M at every
-tested point: the systematic part is always F∘(μμᵀ), and pearson's
-statistical part is diag(μ). So ln det M changes with θ, and dropping it
-biases fits toward larger predictions. A one-bin example: with a 10%
-uncertainty, μ = 110 is preferred to μ = 90 for an observation of 100. For a
-disappearance search this makes exclusions artificially strong. Two options
-address it:
+exact when M is the same for every hypothesis. How M is built is a choice,
+with two modes on an equal footing:
+
+* **`--variable-cov`** (the default) rebuilds M from the prediction at every
+  tested point: the systematic part is always F∘(μμᵀ), and pearson's
+  statistical part is diag(μ). Then ln det M changes with θ, and dropping it
+  biases fits toward larger predictions. A one-bin example: with a 10%
+  uncertainty, μ = 110 is preferred to μ = 90 for an observation of 100. For a
+  disappearance search this makes exclusions artificially strong.
+* **`--fixed-cov`** (alias `--frozen-cov`) evaluates the whole M once,
+  statistical part (by the metric's own convention) and systematic part, at
+  the reference prediction (below), and keeps it for every tested point. No
+  hypothesis gets a different M, so there is no ln det bias. Fits are faster,
+  because M is factorised only once. M is right only near the reference: for an
+  appearance search referenced at no oscillation the signal carries no
+  systematic, so check the reference suits the question.
+
+The two flags exclude each other; the log states which mode a run used and
+whether it was the default. The default lives in one place
+(`PROconfig::kDefaultCovarianceMode`), so it can be made configurable later.
+
+`--lndet` is an extra on top of either mode:
 
 ```bash
-# keep the dynamic M, add ln det M (reported relative to M at the reference)
+# variable M plus ln det M (reported relative to M at the reference)
 PROfit -x tutorial.xml -t TUT -o globld --seed 405 -n 8 --lndet global
-# hold M fixed at a reference prediction instead
-PROfit -x tutorial.xml -t TUT -o globfr --seed 405 -n 8 --frozen-cov --cov-reference dmsq 1 sinsq2thme 0.01 global
+# M fixed at a reference prediction
+PROfit -x tutorial.xml -t TUT -o globfr --seed 405 -n 8 --fixed-cov --cov-reference dmsq 1 sinsq2thme 0.01 global
 ```
 
 * **`--lndet`** adds ln det M − ln det M(reference) to χ². Subtracting the
   reference keeps χ² and Δχ² readable; it is a constant, so fits and Δχ² are
-  unchanged by the choice of reference. The global-fit log reports how much of
-  the best-fit χ² is the ln det part. The analytic gradient includes
-  tr(M⁻¹ ∂M/∂θ) in closed form for neyman and pearson, shape-only included.
-  The linearised gradient modes would drop it (it does not vanish at the
-  minimum), so with `--lndet` they run as their full finite-difference
-  versions instead.
-* **`--frozen-cov`** evaluates the whole M once, statistical part (by the
-  metric's own convention) and systematic part, at the reference prediction,
-  and keeps it for every tested point. Every metric, CNP included, then has
-  the analytic gradient, and fits are faster, because M is factorised only
-  once.
+  unchanged by the choice of reference. The global-fit log and the first line
+  of `_global_fit.txt` report how much of the best-fit χ² is the ln det part.
+  The analytic gradient includes tr(M⁻¹ ∂M/∂θ) in closed form for neyman and
+  pearson, shape-only included. The linearised gradient modes would drop it
+  (it does not vanish at the minimum), so with `--lndet` they run as their
+  full finite-difference versions instead. With `--fixed-cov` ln det M is a
+  constant and `--lndet` adds nothing (a warning says so). On Asimov data it
+  pulls the fit to lower predictions, so read Asimov results with `--lndet`
+  with care.
 * **`--cov-reference name value …`** sets the reference point for both: physics
   in physical units (like `-i`), splines in σ. Unlisted parameters sit at the
   model defaults and the splines at their prior centres. For the LBL models
   give a physical 3ν point here, because the model defaults (e.g. dmsq_31 =
   1e-3) are not physical.
 * **`--cov-reference-file <file>`** takes the reference from the
-  `_global_fit.txt` an earlier run wrote, e.g. to freeze M at a best fit. The
+  `_global_fit.txt` an earlier run wrote, e.g. to fix M at a best fit. The
   values are used as written there: physics in the fit's own units (log10 for
   the log parameters), splines by plotname. Pairs from `--cov-reference`
   override single parameters, so this keeps the splines at the best fit but
   the physics at no oscillation:
 
   ```bash
-  PROfit -x tutorial.xml -t TUT -o globfr2 --seed 405 -n 8 --frozen-cov \
+  PROfit -x tutorial.xml -t TUT -o globfr2 --seed 405 -n 8 --fixed-cov \
       --cov-reference-file TUT_glob1_global_fit.txt --cov-reference sinsq2thme 1e-10 global
   ```
 
@@ -1342,7 +1490,8 @@ The example shows one of these. The spline mean is +0.84 against
 are fine. That is not bad luck. Over 30 pseudo-experiments (physics fixed
 with `--syst-only`) this config's spline pulls average +0.56 with the right
 width (1.03). The offset is the
-same with `-c CNP`, and stays when the toys hold every spline at zero. It
+same with `-c CNP` (measured with the pre-2026-11-23 CNP, whose μ ignored
+the spline pulls), and stays when the toys hold every spline at zero. It
 lives in a few weakly constrained knobs that move with the ND normalisation
 (CrossSection3/4, DetSys2/3, Flux3, FluxNorm_ND), whose
 fitted values are themselves pushed up. So the fit, not the priors, shifts
@@ -1573,6 +1722,12 @@ The scan writes `TUT_surfamr_surface_amr.txt` (same column format, one row
 per evaluated mesh point) alongside the usual `_surf.root` / `_surface.pdf`,
 plus a `TUT_surfamr_amr_mesh.pdf` mesh diagnostic.
 
+Δχ² is measured from the global best fit that `surface` runs first, exactly as
+on the dense grid, so a coarse mesh that never lands in the best-fit valley
+still gives the right contours. If a mesh point beats the global fit, the lower
+value is used and a warning says so. The `# delta_chi2 baseline` line of
+`_surface_amr.txt` records both numbers.
+
 <img src="figures/TUT_surfamr_surface.png" width="600"/>
 
 *`TUT_surfamr_surface.pdf` — AMR surface; note the refined mesh hugging the 1σ/2σ contours.*
@@ -1635,7 +1790,7 @@ Feldman-Cousins pseudo-experiments.
 Usage: PROfit fc [OPTIONS]
 Options:
   -u,--universes UINT [1000]  Number of Feldman Cousins universes to throw
-  --gof                       Get GOF pvalue
+  --gof                       Goodness-of-fit p-value of the tested point
   --pval                      Get FC pvalue
   --reuse                     Recompute the p-values from an existing
                               <tag>_<out>_FC.root instead of throwing universes
@@ -1655,6 +1810,14 @@ distribution of `Δχ² = χ²(fixed) - χ²(free)` is your empirical
 critical-value distribution at that point. The log prints its 68.3/90/95.4%
 quantiles; `--pval` compares the data's own Δχ² at the tested point against
 them.
+
+`--gof` asks a different question: is the data compatible with the tested
+point at all? It runs only the fit at the tested point (physics pinned,
+nuisances fitted), for every universe and for the data, and reports the
+fraction of universes with a larger χ². The tested point is one you chose
+beforehand: no oscillation unless `-i` or `--fc-point` says otherwise. If you
+set it to the data's own best fit the p-value comes out too high, by roughly
+the number of physics parameters in χ², because the universes are not refitted.
 
 ```bash
 PROfit -x tutorial.xml -t TUT -o fc1 --seed 405 -n 8 \
@@ -1737,6 +1900,13 @@ Key knobs: `--p-thresh` (fraction of prepass throws that must refine a cell
 for it to enter the meta-mesh), `--baseline-level` (levels always kept),
 `--cl` (target CLs), `--update-layer` / `--update-only-layer` (target which
 refinement layers get new PEs on an `init-bank` re-run), `--stat-only-throws`.
+
+Less common: `--prepass-contour-levels` (the Wilks Δχ² values the prepass
+refines around; default 2.30 5.99), `--prepass-delta-widen` (how far from a
+contour level, in Δχ², the prepass still refines; default 0.05) and
+`--flag america|ireland` (a flag-styled rendering of the `brazil` band PDF).
+`--wilson-eps` and `--roi-band` are reserved for a future classification mode
+and currently have no effect.
 
 ### Three physics parameters: profile FC
 
@@ -1977,7 +2147,9 @@ What happens: every subchannel matching `_ND_` (unanchored regex — substrings 
 cover **whole channels** — χ² lives in collapsed space) is selected; all
 covariance-type systematics are *promoted* to their eigenmode splines so the
 fit has explicit parameters for them (`--projector-knobs N` limits to the top
-N modes + a residual covariance; the default -1 keeps all modes, exact);
+N modes; the default -1 promotes every mode above 1e-4 of the largest.
+Whatever is not promoted stays in the fit as a residual covariance, so no
+variance is lost);
 physics is fixed at CV; and the fit's posterior — best-fit point θ̂ plus the
 full correlated covariance Σ from a finite-difference Hessian — is written to
 the constraint file.
@@ -1985,6 +2157,7 @@ the constraint file.
 Useful stage-1 options:
 
 * `--projector-knobs 20` — promote only the leading 20 eigenmodes per covariance (remainder stays as a residual covariance)
+* `--projector-drop-residual` — drop the modes that are not promoted instead of keeping them as a residual covariance (needed for `-c poisson`; the log states how much variance is dropped)
 * `--projector-keep-cov MCStat DetSys...` — covariances to *not* promote (e.g. detector-local systematics with no ND/FD correlation; MC-stat is never promoted)
 * `--projector-float-physics` — float physics in the pre-fit; the saved posterior is then the physics-marginalized nuisance covariance
 
@@ -2024,15 +2197,25 @@ on the promoted spline parameters.
 * **Same XML, same binaries, same systematic selection in both stages** —
   hash-enforced; the constraint file also records the χ² metric (`-c`) and
   refuses a mismatch.
+* A constraint file stores the posterior of the eigenmode knobs as the pre-fit
+  defined them. Files written before 2026-12-03 used a different definition
+  (which modes become knobs, and their signs) and are refused: re-run the
+  pre-fit.
 * The pattern must cover whole channels: `--projector-prefit fullosc` (one
   subchannel) or `nu_` (everything) are refused loudly. Detector patterns
   like `"_ND_"` are the intended use.
 * Closure signatures worth checking on any new setup: a projected Asimov
   `global` fit gives χ² = 0 at CV; a pre-fit with only FD-blind systematics
   gives posterior widths of exactly 1.
-* FC/Brazil throws in projected mode sample the *marginal* widths of the
-  constraint only — correlations enter the pull term, not the throws (PROfit
-  prints a runtime warning to remind you).
+* FC/Brazil throws and the pre-fit band in projected mode draw the nuisances
+  from the full constraint (θ̂, Σ), correlations included — the same prior the
+  pull term applies, for every metric including `-c poisson`. A dense Σ is one
+  correlated block; if it holds several one-sided splines (knob range [0, 1]
+  with the centre at 0) its box can be too tight to sample, which PROfit
+  refuses up front.
+* PROjector cannot currently be combined with XML `<correlation>` entries:
+  PROfit stops with "Currently PROjector and <correlation> do not work
+  together. If you need it, contact Mark."
 
 Note that autocorrelation and harmonic scan plots will not be filled properly with the projector option.
 
@@ -2563,6 +2746,45 @@ contours); `xi` is the log geometric ratio ξ = ½·log(|Ue4|²/|Uμ4|²)
 | 1 | `sinsq2thmue` | log10 | 0 – ~1 | 10⁻⁸ |
 | 2 | `xi` | **linear** | −10 – 10 | 0 |
 
+### `SBL_3+1_nueeff` — effective BNB νe amplitude vs Δm²
+
+Full 3+1 physics (rules **0–3**, as in `SBL_3+1_angles`), re-parameterized
+around the effective amplitude of a BNB νe sample. With S = sin²(Δm²₄₁L/4E):
+
+  N_obs(νe) = N_beam(νe)·P_ee + N_beam(νμ)·P_μe
+  ⇒ [N_obs(νe) − N_beam(νe)] / N_beam(νe) = (A·sin²2θμe − sin²2θee)·S,
+
+where A = N_beam(νμ)/N_beam(νe) ≈ 200 for the BNB. The bracket is the effective
+amplitude,
+
+  x = A·sin²2θμe − sin²2θee.
+
+x > 0 is a net νe excess and x < 0 a net deficit. The scan axis is `asinh_nueeff` = asinh(x/L), a
+smooth symlog (linear for |x| ≪ L, logarithmic beyond), so a plain linear ROOT
+axis (`--linx`) shows both signs and many decades. f14 is the complementary parameter to
+minimize/profile over, ranging from 0 to 1: at fixed x it places sin²2θee log-uniformly
+between its smallest allowed value (f14 = 0) and 1 (f14 = 1), with
+sin²2θμe = (x + sin²2θee)/A. Every point of the 3+1 triangle 0 ≤ sin²2θμe ≤ sin²2θee ≤ 1
+is reached exactly once (down to sin²2θee = 10⁻¹²).
+
+The defaults (asinh_nueeff = asinh(−10⁻¹²/L), f14 = 0) give sin²2θee = 10⁻¹²,
+sin²2θμe = 0: no oscillation. x = 0 itself is not the null: it is the line where νe
+appearance and disappearance cancel in the BNB νe sample, sin²2θμe = sin²2θee/A, so it
+carries νμ disappearance. That comes from the physics, not from the parameterization.
+
+`<model>` options: `amp_ratio` = A (default 200) and `amp_linthresh` = L (default 1);
+the `asinh_nueeff` bounds follow them.
+
+| # | name | fit space | bounds | default |
+|---|---|---|---|---|
+| 0 | `dmsq` [eV²] | log10 | 10⁻² – 10² | 10⁻² |
+| 1 | `asinh_nueeff` | **linear** | asinh(−1/L) – asinh((A−1)/L) | asinh(−10⁻¹²/L) |
+| 2 | `f14` | **linear** | 0 – 1 | 0 |
+
+```bash
+PROfit -x cfg.xml -t tag surface --xvar asinh_nueeff --yvar dmsq --linx --xlims -0.88 5.99
+```
+
 ### NC-disappearance models (September 2026)
 
 NC samples measure the **total active-neutrino rate**: oscillation to ντ still
@@ -2850,7 +3072,10 @@ tracks the bin mean to within ~0.03. A pinned χ² comparison on such bins
 therefore differs strongly between `bin_average="1"` and `"0"`. Use
 `bin_average="0"` only to reproduce `LBL_3nu-vacuum_angles` numbers;
 otherwise keep the default. Where a truth bin spans more than about one
-cycle of a slow oscillation, refine that binning.
+cycle of a slow oscillation, refine that binning. Events outside the truth
+binning sit in underflow/overflow cells. Each cell is averaged as a bin
+centred on its events' mean, with the width of a uniform distribution of the
+same variance.
 
 | attribute | meaning | allowed | default |
 |---|---|---|---|
@@ -3049,9 +3274,12 @@ its prior many times, rebuild the spectrum each time, and look at the spread
 of spectra you get.** No data is involved anywhere. Concretely, for each of
 `N = 2500` throws `i` (configurable with `plot --band-throws N`):
 
-1. **Throw every spline from its prior**: `s_j⁽ⁱ⁾ ~ N(c_j, σ_j)`,
-   independently per spline (marginals only — XML correlations enter the fit
-   through the pull term, not these throws). Physics stays at the CV.
+1. **Throw every spline from its prior**: `s_j⁽ⁱ⁾ ~ N(c_j, σ_j)` truncated to
+   the spline's fit range (`restrict=` or its knob range), exactly as the
+   pseudo-experiments do: correlated splines (`<correlation>`, a PROjector
+   constraint) are drawn jointly from their multivariate prior, uniform-prior
+   splines flat over their range, and `--fix`'d splines stay at their fixed
+   value. Physics stays at the CV.
 2. **Rebuild the spectrum through the full (nonlinear) spline response**:
    `S⁽ⁱ⁾ = P(φ_CV, s⁽ⁱ⁾)` — each event/bin is reweighted through its response
    spline at the thrown knob values, then collapsed. This is where the
@@ -3137,7 +3365,7 @@ statistical model the fit did:
 | `-c` | `C_b` | in the chain |
 |---|---|---|
 | `neyman` | `d_b` | constant |
-| `CNP` | `3/(1/d_b + 2/μ_b)`, `μ_b/2` if `d_b = 0` (μ = physics-only CV) | constant (physics is pinned in the band chain) |
+| `CNP` | `3/(1/d_b + 2/μ_b)`, `μ_b/2` if `d_b = 0` (μ = `S_b`, the sample's own prediction) | re-evaluated at every chain point |
 | `pearson` | `S_b`, the sample's own prediction | re-evaluated at every chain point |
 
 Restrict to the **contributing bins** `B`: bins that are active

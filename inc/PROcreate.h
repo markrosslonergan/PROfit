@@ -81,6 +81,17 @@ namespace PROfit{
         std::shared_ptr<PROspec> p_cv;   ///< Shared pointer to the central-value spectrum.
         std::vector<std::shared_ptr<PROspec>> p_multi_spec; ///< Shared pointers to per-universe variation spectra.
 
+        /// Running sums while PROcess_CAFAna fills this struct, in double (see PROspecAccumulator).
+        struct FillSums {
+            PROspecAccumulator cv;
+            Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor> universes; ///< bins × universes: one event's universes are contiguous
+            FillSums(Eigen::Index num_bins, int num_univ)
+                : cv(num_bins), universes(Eigen::MatrixXd::Zero(num_bins, num_univ)) {}
+        };
+        /// Set by StartFill(), released by FinishFill(); not serialized. A shared_ptr so that
+        /// copying the struct (a later file's accumulator) never copies or races on the sums.
+        std::shared_ptr<FillSums> fill_sums;
+
         std::vector<int> norm_bins; ///< Bin indices a "norm"/"norm_to_covariance" systematic applies to (never empty: a pattern matching no subchannel is a fatal config error).
         float norm_value = 0.0f;    ///< Fractional normalisation uncertainty of a "norm"/"norm_to_covariance" systematic (NAME:percent); unrelated to --shapeonly.
         bool force_0_cv = false;    ///< If true, normalise spline shifts by the shift at knob=0.
@@ -166,11 +177,23 @@ namespace PROfit{
         */ 
         void CreateSpecs(int num_bins);
 
-        /* Function: given global bin index, and event weight, fill the central value spectrum */
+        /** @brief Start (or restart) double fill sums sized like the spectra; requires CreateSpecs() first. */
+        void StartFill();
+
+        /** @brief Add the CV event weight to @p global_bin of the fill sums (StartFill() first). */
         void FillCV(int global_bin, float event_weight);
 
-        /* Function: given global bin index, and event weight, fill the spectrum of given universe */
+        /** @brief Add a universe's event weight to @p global_bin of the fill sums (StartFill() first). */
         void FillUniverse(int universe, int global_bin, float event_weight);
+
+        /** @brief Add another struct's fill sums (a later MC file's) into this one's. */
+        void AddFillSums(const SystStruct &other);
+
+        /**
+         * @brief Write the fill sums into p_cv (errors sqrt(Σw²)) and p_multi_spec (errors 0),
+         * rounding to float once, and release them. No-op without StartFill().
+         */
+        void FinishFill();
 
         /* Function: return CV spectrum in PROspec */
         const PROspec& CV() const;

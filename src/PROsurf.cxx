@@ -791,6 +791,7 @@ PROmesh::AMRResult PROsurf::FillSurfaceAMR(
     const PROfitterConfig &fitconfig,
     std::string filename,
     [[maybe_unused]] PROseed &proseed,
+    float min_chi,
     int nthreads,
     const std::vector<Eigen::VectorXf> &caller_seeds,
     const PROmesh::AMROptions &opts_in)
@@ -798,6 +799,7 @@ PROmesh::AMRResult PROsurf::FillSurfaceAMR(
     // Copy options so we can fill in defaults that depend on PROsurf state.
     PROmesh::AMROptions opts = opts_in;
     opts.nthreads = nthreads;
+    if (std::isfinite(min_chi)) opts.global_min_chi2 = min_chi;
     if (opts.dense_nx == 60 && nbinsx > 0) opts.dense_nx = (int)nbinsx;
     if (opts.dense_ny == 60 && nbinsy > 0) opts.dense_ny = (int)nbinsy;
     if (opts.initial_seed_points.empty() && !caller_seeds.empty()) {
@@ -830,6 +832,15 @@ PROmesh::AMRResult PROsurf::FillSurfaceAMR(
         % opts.initial_nx % opts.initial_ny % opts.max_levels % opts.nthreads;
 
     PROmesh::AMRResult amr = PROmesh::run_amr(eval_fn, x_lo, x_hi, y_lo, y_hi, opts);
+
+    if (std::isfinite(min_chi)) {
+        if (amr.mesh_min_chi2 < min_chi)
+            log<LOG_WARNING>(L"%1% || A mesh point has chi^2 %2%, lower than the global fit's %3%: the global minimiser missed a minimum. Delta chi^2 is measured from the lower value.")
+                % __func__ % amr.mesh_min_chi2 % min_chi;
+        else
+            log<LOG_INFO>(L"%1% || Delta chi^2 is measured from the global fit chi^2 %2% (lowest mesh point: %3%).")
+                % __func__ % min_chi % amr.mesh_min_chi2;
+    }
 
     // Copy reconstructed dense matrix into PROsurf::surface for plot-compat.
     if (opts.produce_dense && amr.reconstructed_dense.size() > 0) {
@@ -868,6 +879,7 @@ PROmesh::AMRResult PROsurf::FillSurfaceAMR(
         f << "# x_phys y_phys delta_chi2 chi2_abs\n";
         f << "# total_fits=" << amr.total_fits
           << " min_chi2=" << amr.min_chi2 << "\n";
+        f << "# delta_chi2 baseline min_chi2 = min(global fit chi2 " << min_chi << ", lowest mesh point " << amr.mesh_min_chi2 << ")\n";
         for (const auto &kv : amr.chi2_map) {
             const int i = (int)((kv.first >> 32) & 0xffffffffu);
             const int j = (int)( kv.first        & 0xffffffffu);

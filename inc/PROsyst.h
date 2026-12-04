@@ -16,6 +16,7 @@
 
 //C++ include 
 #include <Eigen/Eigen>
+#include <optional>
 #include <string>
 #include <vector>
 #include <map>
@@ -185,6 +186,40 @@ namespace PROfit {
              * @return Fractional covariance matrix for the specified spline.
              */
             Eigen::MatrixXf spline2cov(int spline, const PROconfig &config, const PROpeller &prop, const PROmodel &model, const Eigen::VectorXf &params, uint32_t seed) const ;
+
+            /**
+             * @brief Fractional shift of one spline as a piecewise cubic in its prior's z-score.
+             * @details u_k(z) = 1 - f_k(centre + prior z)/f_k(x0) for every bin k of other_index,
+             * with x0 the spline's value in params. On knot interval i (z in [zl_i, zh_i)),
+             * u(z) = E_i [1 z z^2 z^3]^T. A zero-width prior gives the constant u0 instead.
+             */
+            struct ShiftExpansion {
+                bool point = false;                ///< Prior width 0: u is the constant u0.
+                Eigen::VectorXd u0;
+                std::vector<double> zl, zh;        ///< Knot intervals in z (+-inf at the ends).
+                std::vector<Eigen::MatrixXd> E;    ///< nb x 4 cubic coefficients per interval.
+            };
+
+            /**
+             * @brief The closed form behind spline2cov, or nullopt where the binned prediction does
+             * not factorise in this spline (get_counts models, quadratic-group members) or its
+             * factor vanishes at params.
+             */
+            std::optional<ShiftExpansion> shiftExpansion(int spline, const PROconfig &config, const PROpeller &prop, const PROmodel &model, const Eigen::VectorXf &params) const;
+
+            /**
+             * @brief Fractional covariance that correlated spline priors add to the per-spline
+             * spline2cov matrices: sum over correlated pairs of Cov(u_i, u_j) + Cov(u_j, u_i).
+             * @details Prior correlations from SplinePriorCovariance; empty when there are none.
+             * Exact (closed-form conditional Gaussian moments, adaptive quadrature in z_i) when
+             * both splines have a shiftExpansion, else from spline2cov_throws paired throws of the
+             * bivariate prior seeded from @p seed. Untruncated, like spline2cov. The result is
+             * indefinite; allsplines2cov stores it under prior_cross_terms_name.
+             */
+            Eigen::MatrixXf PriorCorrelationCrossTerms(const PROconfig &config, const PROpeller &prop, const PROmodel &model, const Eigen::VectorXf &params, uint32_t seed) const;
+
+            /// Key of the hidden covariance entry holding PriorCorrelationCrossTerms in allsplines2cov's result (not in covar_names).
+            inline static const std::string prior_cross_terms_name = "__prior_correlation_cross_terms";
 
             /// Random throws per spline where spline2cov has no closed form (--syst-throws; default 500).
             inline static size_t spline2cov_throws = 500;
@@ -470,17 +505,41 @@ namespace PROfit {
             bool has_external_prior_cov = false;     ///< If true, metrics use external_prior_cov as a fully correlated Gaussian prior (PROjector).
             Eigen::MatrixXf external_prior_cov;      ///< Absolute prior covariance over the spline nuisance parameters (used with spline_centers).
             std::map<std::string, Cov2SplineDebugInfo> cov2spline_debug_info; ///< Debug info per "covariance_to_spline" systematic, keyed by parent systname.
-        private:
-            /// The numerical half of FillSplinesFromCovarianceMatrix, split off so the ctor can run it
-            /// for several systematics at once; RegisterCovarianceSplines does the bookkeeping.
+            /// A fractional covariance split into spline knobs and a remainder; see DecomposeCovariance.
             struct CovSplineDecomp {
-                Eigen::MatrixXf frac_cov;            ///< After the shape-only projection and symmetrisation.
+                Eigen::MatrixXf frac_cov;            ///< The symmetrised input (after any shape-only projection).
                 float pre_symm_asymmetry = 0.0f;
                 Eigen::VectorXf eigvals;             ///< Ascending.
-                Eigen::MatrixXf eigvecs;
-                std::vector<int> kept, residual;     ///< Positive modes, descending eigenvalue.
-                Eigen::MatrixXf residual_cov, residual_corr;  ///< Only when the residual is registered here.
+                Eigen::MatrixXf eigvecs;             ///< Columns, each with its largest-magnitude component positive.
+                std::vector<int> kept;               ///< Modes that become knobs, descending eigenvalue.
+                std::vector<int> residual;           ///< Every other mode with a positive eigenvalue, descending.
+                Eigen::MatrixXf residual_cov, residual_corr;  ///< Sum of the residual modes; empty unless it is to be registered.
+                double trace = 0.0;                  ///< Sum of the positive eigenvalues.
+                double trace_kept = 0.0;             ///< Part of it carried by the knobs.
+                double trace_residual = 0.0;         ///< Part of it carried by the residual modes.
+                double noise = 0.0;                  ///< Sum of |negative eigenvalues|: the rounding noise of the input.
+                bool residual_significant = false;   ///< False when the residual is no larger than that noise.
             };
+            /**
+             * @brief Numerical core of covariance_to_spline: split a fractional covariance F into knob
+             *        modes and a residual that together reproduce it.
+             * @details F is symmetrised and eigendecomposed in double. A mode can be a knob when its
+             * eigenvalue exceeds kKnobRelTol of the largest one; the top @p num_decomp_knobs of those
+             * (all of them if <= 0) are kept. Every other mode with a positive eigenvalue goes into the
+             * residual, so knobs + residual = F up to the negative (rounding-noise) eigenvalues,
+             * whatever the number of knobs. A residual no larger than that noise is not significant.
+             * @param build_residual  Also form residual_cov (skipped where it would not be registered).
+             * @throws std::runtime_error if the eigendecomposition fails.
+             */
+            static CovSplineDecomp DecomposeCovariance(Eigen::MatrixXf frac_cov, int num_decomp_knobs, bool build_residual = true);
+            /// A mode becomes a knob only above this fraction of the largest eigenvalue.
+            static constexpr double kKnobRelTol = 1e-4;
+            /// Version of the knob definition (which modes, and their sign). 1: float solve, absolute
+            /// 1e-4 cutoff, solver-dependent signs. 2 (2026-12-03): DecomposeCovariance.
+            static constexpr int kCov2SplineVersion = 2;
+        private:
+            /// DecomposeCovariance for one systematic of this PROsyst (shape-only projection, and the
+            /// residual only where it is registered); RegisterCovarianceSplines does the bookkeeping.
             CovSplineDecomp DecomposeCovarianceForSplines(Eigen::MatrixXf frac_cov, const SystStruct& syst) const;
             void RegisterCovarianceSplines(CovSplineDecomp &&d, const SystStruct& syst, SplinePriorType prior, float knob_lo, float knob_hi);
             /// CreateMatrix / LoadExternalCovarianceMatrix without the (possibly precomputed) matrix work.

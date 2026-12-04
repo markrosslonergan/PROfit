@@ -19,65 +19,14 @@ namespace {
     }
 }
 
-PROcovariance::PROcovariance(const std::string tag, const PROconfig &conin, const PROpeller &pin, const PROsyst *systin, const PROmodel &modelin, const PROdata &datain, EvalStrategy strat, bool shape_only, std::vector<float> physics_param_fixed, bool own_config_and_peller)
+PROcovariance::PROcovariance(const std::string tag, const PROconfig &conin, const PROpeller &pin, const PROsyst *systin, const PROmodel &modelin, const PROdata &datain, EvalStrategy strat, bool shape_only, std::vector<float> physics_param_fixed)
     : PROmetric(tag, conin, systin, modelin, datain, strat, shape_only, physics_param_fixed),
-      owned_config(own_config_and_peller ? std::optional<PROconfig>(conin) : std::nullopt),
-      owned_peller(own_config_and_peller ? std::optional<PROpeller>(pin) : std::nullopt),
-      config(owned_config ? *owned_config : conin),
-      peller(owned_peller ? *owned_peller : pin) {
-    // An externally supplied posterior (PROjector projected mode) takes precedence over
-    // any XML-configured prior correlations: it already IS the full prior covariance.
-    if (systin->has_external_prior_cov) {
-        if (conin.m_mcgen_correlations.size())
-            log<LOG_WARNING>(L"%1% || Both an external prior covariance and XML prior correlations are set; using the external one.") % __func__;
-        correlated_systematics = true;
-        prior_covariance = systin->external_prior_cov;
-        for(size_t i = 0; i < systin->spline_prior_types.size(); ++i) {
-            if (systin->spline_prior_types[i] == SplinePriorType::Uniform) {
-                prior_covariance.row(i).setZero();
-                prior_covariance.col(i).setZero();
-                prior_covariance(i, i) = 1.0f;
-            }
-        }
-        prior_covariance_inv = prior_covariance.inverse();
-    }
-    // Build the correlation matrix between priors if configured to
-    else if (conin.m_mcgen_correlations.size()) {
-        correlated_systematics = true;
-        prior_covariance = Eigen::MatrixXf::Identity(syst->GetNSplines(), syst->GetNSplines());
-        for (auto const &t: conin.m_mcgen_correlations) {
-          auto itA = std::find(systin->spline_names.begin(), systin->spline_names.end(), std::get<0>(t));
-          if (itA == systin->spline_names.end()) {
-            log<LOG_WARNING>(L"%1% || Systematic correlation %2% not in list. Skipping.") % __func__ % std::get<0>(t).c_str();
-            continue;
-          }
-
-          auto itB = std::find(systin->spline_names.begin(), systin->spline_names.end(), std::get<1>(t));
-          if (itB == systin->spline_names.end()) {
-            log<LOG_WARNING>(L"%1% || Systematic correlation %2% not in list. Skipping.") % __func__ % std::get<1>(t).c_str();
-            continue;
-          }
-         
-          int iA = std::distance(systin->spline_names.begin(), itA);
-          int iB = std::distance(systin->spline_names.begin(), itB);
-
-          // set correlations
-          prior_covariance(iA, iB) = std::get<2>(t);
-          prior_covariance(iB, iA) = std::get<2>(t);
-        }
-        prior_covariance = systin->spline_priors.asDiagonal() * prior_covariance * systin->spline_priors.asDiagonal();
-        for(size_t i = 0; i < systin->spline_prior_types.size(); ++i) {
-            if (systin->spline_prior_types[i] == SplinePriorType::Uniform) {
-                prior_covariance.row(i).setZero();
-                prior_covariance.col(i).setZero();
-                prior_covariance(i, i) = 1.0f;
-            }
-        }
-        prior_covariance_inv = prior_covariance.inverse();
-    }
+      config(conin),
+      peller(pin) {
+    buildSplinePrior(conin);
 
     cov_lndet = conin.m_covariance_options.lndet;
-    cov_frozen = conin.m_covariance_options.frozen;
+    cov_frozen = conin.m_covariance_options.fixed();
     cov_reference_in = conin.m_covariance_options.reference;
 }
 
@@ -293,9 +242,12 @@ float PROcovariance::operator()(const Eigen::VectorXf &param, Eigen::VectorXf &g
                 L"mc spec: %6%\ndata spec: %7%")
             % __func__ % value % covar_portion % pull % delta % collapsed_mc_spec
             % data.Spec();
-        // stat covariance diagonal (normdata) for diagnostics
-        for (Eigen::Index i = 0; i < normdata.size(); ++i) {
-            log<LOG_ERROR>(L"%1% || ERROR: stat covariance diagonal (%2%) = %3%") % __func__ % i % normdata(i);
+        // The statistical variance that went into M for each bin in the sum, next to its data.
+        for(size_t k = 0; k < reduced_size; ++k) {
+            const Eigen::Index b = non_empty_indices[k];
+            const float var = frozen ? frozen_var(b)
+                            : nec_valid ? nec_reduced_stat_cov((Eigen::Index)k, (Eigen::Index)k) : stat_variances(b);
+            log<LOG_ERROR>(L"%1% || ERROR: bin %2%: statistical variance %3%, data %4%") % __func__ % b % var % normdata(b);
         }
         throw std::runtime_error("NANs in Chi().");
 
@@ -333,12 +285,12 @@ float PROcovariance::operator()(const Eigen::VectorXf &param, Eigen::VectorXf &g
         // (spec = systw .* H*probs) for FillSpectraGradient — the event-by-event
         // fill mixes physics and systematics per event — and (b) a closed form for
         // any statistical variance that moves with the parameters. A variance that is
-        // a per-bin function of the collapsed prediction (PROchi_pearson) supplies its
-        // slope dvar/dc and gets the extra diag(dvar/dθ) term below; one that does not
-        // (PROCNP: mu is the physics-only CV) falls back to the mode chosen by
-        // analyticFallbackMode() — Gauss-Newton central-lin by default (exact at the
-        // minimum); PROchi_pearson's EventByEvent fallback is one-sided-full because
-        // its dM/dθ term is first-order and the lin mode stalls.
+        // a per-bin function of the collapsed prediction (PROchi_pearson, PROCNP)
+        // supplies its slope dvar/dc and gets the extra diag(dvar/dθ) term below; one
+        // that does not falls back to the mode chosen by analyticFallbackMode() —
+        // Gauss-Newton central-lin by default. PROchi_pearson's and PROCNP's
+        // EventByEvent fallback is one-sided-full because their dM/dθ term is
+        // first-order and the lin mode stalls.
         // A frozen M does not move at all, so every metric then has the analytic gradient.
         const bool stat_moves = !frozen && statisticalVariancesDependOnPrediction();
         Eigen::VectorXf dvar_dc; // empty unless the analytic path needs the stat-variance term
@@ -406,7 +358,7 @@ float PROcovariance::operator()(const Eigen::VectorXf &param, Eigen::VectorXf &g
             //   F     fractional systematic covariance (N × N, symmetric)
             //   M(θ)  = diag(var(idx)) + [Tᵀ diag(s) F diag(s) T](idx,idx) (stat + syst)
             //         with var θ-independent (neyman) or a per-bin function of the
-            //         collapsed prediction c (pearson; Step 3′ below).
+            //         collapsed prediction c (pearson, CNP; Step 3′ below).
             //   P(θ)  nuisance pull penalty
             //   χ²(θ) = δᵀ M⁻¹ δ + P
             //
@@ -457,7 +409,7 @@ float PROcovariance::operator()(const Eigen::VectorXf &param, Eigen::VectorXf &g
             // i.e. grad = 2 (TᵀG)(idx,:)ᵀ u − 2 Gᵀ (w∘g) + [0; dP/dθ_nuis]. No finite
             // differences, no extra spectrum fills, no extra Cholesky factorisation.
             //
-            // Step 3′ — prediction-dependent stat variance (pearson). If var_k = f(c_k)
+            // Step 3′ — prediction-dependent stat variance (pearson, CNP). If var_k = f(c_k)
             // with c = Tᵀs the collapsed prediction (shape-rescaled in shape_only mode,
             // where G is already the rescaled Jacobian; the stat term is never projected), then
             //   uᵀ diag(dvar/dθ_j)(idx) u = Σ_k u_k² f′(c_k) (TᵀG)(idx_k, j),
@@ -512,7 +464,7 @@ float PROcovariance::operator()(const Eigen::VectorXf &param, Eigen::VectorXf &g
                     // ln det M: d/dθ_j = tr(M⁻¹ dM/dθ_j). With P_c = M⁻¹ placed on the usable bins of
                     // the collapsed space (zero elsewhere) and M_sys = R Q Rᵀ, Q = Tᵀ D_s F D_s T
                     // (R = I unless shape-only):
-                    //   stat  Σ_k (M⁻¹)_kk f′(c_k) (TᵀG)(idx_k, j)                        (pearson)
+                    //   stat  Σ_k (M⁻¹)_kk f′(c_k) (TᵀG)(idx_k, j)                   (pearson, CNP)
                     //   dQ    tr(P̃ dQ) = 2 Σ_b ṡ_b h_b,  h_b = (F D_s T P̃)_{b,c(b)},  P̃ = Rᵀ P_c R
                     //   dR    2 tr(P_c dR Q Rᵀ) = −2 Σ_j (TᵀG)(j, ·) z_j,
                     //         z_j = Σ_{k∈c(j)} (P_c R Q)_{jk} / ΣP̃_{c(j)}                (shape-only)
