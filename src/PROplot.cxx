@@ -3959,6 +3959,86 @@ int plotPriorFractionalSystematicChannelRatios(const PROconfig &config, const PR
         log<LOG_INFO>(L"%1% || Covariance posterior pulls: %2% modes over %3% bins, max |pull| = %4%, min mode posterior sigma = %5%.")
             % __func__ % k % nb % alpha_hat.cwiseAbs().maxCoeff() % sigma_post.minCoeff();
 
+        // ---- Per-systematic view ----
+        // The modes above belong to the summed covariance, so none of them is one named
+        // systematic. Here Sigma = sum_i Sigma_i is split back into its sources. With
+        // W = (C + Sigma)^-1 and u = data - best fit:
+        //   chi2 share   q_i = u^T W Sigma_i W u, summing to alpha_hat^2, the covariance pull
+        //                term of the chi^2. If the model is right, E[q_i] = tr(Sigma_i W) with
+        //                variance 2 tr((Sigma_i W)^2) (floated parameters' degrees of freedom
+        //                ignored).
+        //   pull         beta_i = v_i^T W u for the leading eigenmode v_i = sqrt(lambda) g of
+        //                Sigma_i: the posterior mean of that mode's unit-prior coefficient,
+        //                with posterior sigma sqrt(1 - v_i^T W v_i). It is the pull the
+        //                systematic would get as a floated knob when Sigma_i is rank one
+        //                (lead_frac = 1); otherwise it covers only lead_frac of the variance.
+        // Sign: g is oriented so a positive pull raises the summed prediction of the fit bins.
+        struct SourcePull {
+            std::string name, label;
+            double pull = 0, sigma_post = 1, chi2 = 0, chi2_exp = 0, chi2_exp_err = 0, lead_frac = 0, var_frac = 0;
+        };
+        std::vector<SourcePull> sources;
+        {
+            const Eigen::MatrixXd Cinv = C_full.size() ? OverlapStatPrecision(C_full) : Eigen::MatrixXd(C_inv_red.asDiagonal());
+            const Eigen::MatrixXd CiL = Cinv * L_red;
+            const Eigen::MatrixXd W = Cinv - CiL * inner_inv * CiL.transpose(); // Woodbury, as alpha_hat
+            const Eigen::VectorXd w = W * u_bf;
+            Eigen::MatrixXf R;
+            if(shape_fit) R = Eigen::MatrixXf(ShapeProjectorCollapsed(config, cv_coll, var_index));
+
+            double trace_sum = 0, chi2_sum = 0;
+            for(const std::string &name : syst.CovarianceNames()) {
+                const Eigen::MatrixXf frac = syst.GrabMatrix(name);
+                if(frac.rows() != cv.size() || frac.cols() != cv.size()) continue;
+                Eigen::MatrixXf coll = CollapseMatrix(config, Eigen::MatrixXf(cv.asDiagonal() * frac * cv.asDiagonal()), var_index);
+                if(shape_fit) coll = Eigen::MatrixXf(R * coll * R.transpose());
+                Eigen::MatrixXd S(nb, nb);
+                for(size_t a = 0; a < nb; ++a)
+                    for(size_t b = 0; b < nb; ++b)
+                        S(a, b) = 0.5 * ((double)coll(contrib[a], contrib[b]) + (double)coll(contrib[b], contrib[a]));
+                const double tr = S.trace();
+                if(!(tr > 0)) continue;
+
+                Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> es(S);
+                const double lambda = std::max(es.eigenvalues()(nb - 1), 0.0);
+                Eigen::VectorXd g = es.eigenvectors().col(nb - 1);
+                if(g.sum() < 0) g = -g;
+                const Eigen::VectorXd v = std::sqrt(lambda) * g;
+                const Eigen::MatrixXd SW = S * W;
+
+                SourcePull sp;
+                sp.name = name;
+                auto it = config.m_mcgen_variation_plotname_map.find(name);
+                sp.label = it != config.m_mcgen_variation_plotname_map.end() ? it->second : name;
+                sp.pull = v.dot(w);
+                sp.sigma_post = std::sqrt(std::min(std::max(1.0 - v.dot(W * v), 0.0), 1.0));
+                sp.chi2 = w.dot(S * w);
+                sp.chi2_exp = SW.trace();
+                sp.chi2_exp_err = std::sqrt(std::max(2.0 * (SW * SW).trace(), 0.0));
+                sp.lead_frac = lambda / tr;
+                sp.var_frac = tr;
+                trace_sum += tr;
+                chi2_sum += sp.chi2;
+                sources.push_back(sp);
+            }
+            for(auto &sp : sources) sp.var_frac /= trace_sum;
+
+            // The sources must add back up to the decomposed total (PSDSquareRoot only clips noise).
+            const double chi2_modes = alpha_hat.squaredNorm();
+            if(sources.size() && std::abs(chi2_sum - chi2_modes) > 0.01 * std::max(chi2_modes, 1.0))
+                log<LOG_WARNING>(L"%1% || Per-systematic chi2 shares sum to %2%, but the covariance modes give %3%.") % __func__ % chi2_sum % chi2_modes;
+
+            std::vector<size_t> order(sources.size());
+            std::iota(order.begin(), order.end(), 0);
+            std::sort(order.begin(), order.end(), [&](size_t a, size_t b) { return sources[a].chi2 > sources[b].chi2; });
+            log<LOG_INFO>(L"%1% || Per-systematic covariance pulls: %2% systematics, chi2 shares sum to %3% (covariance modes: %4%). Largest shares:") % __func__ % sources.size() % chi2_sum % chi2_modes;
+            for(size_t r = 0; r < std::min<size_t>(order.size(), 10); ++r) {
+                const SourcePull &sp = sources[order[r]];
+                log<LOG_INFO>(L"%1% ||   %2%: chi2 share %3% (expected %4% +- %5%), leading-mode pull %6% +- %7% (%8%%% of its variance)")
+                    % __func__ % sp.name.c_str() % sp.chi2 % sp.chi2_exp % sp.chi2_exp_err % sp.pull % sp.sigma_post % (100.0 * sp.lead_frac);
+            }
+        }
+
         // ---- Drawing: paginated, fixed legible fonts ----
         // ROOT's TPDF hardcodes the page to A4 (auto-rotated to landscape for
         // wide canvases), so a very wide canvas just scales down to an
@@ -4186,10 +4266,231 @@ int plotPriorFractionalSystematicChannelRatios(const PROconfig &config, const PR
                 c->Print(filename.c_str());
             }
         }
+        // ---- Per-systematic pages: leading-mode pull, then chi^2 share ----
+        if(sources.size()) {
+            const int per_page = std::min((int)sources.size(), modes_per_page);
+            const float axis_label = std::max(0.030f, std::min(0.045f, 1.8f / per_page));
+            const float x_label    = std::max(0.015f, std::min(0.030f, 1.2f / per_page));
+            const float bar_halfwidth = std::max(0.08f, std::min(0.4f, 4.0f / per_page));
+            const double single_mode = 0.9; // lead_frac above which the pull stands for the whole systematic
+            const double min_lead = 0.5;    // below this the leading mode says nothing about the systematic
+                                            // (e.g. mcstat, one mode per bin): chi^2 pages only
+            const Color_t multi_col = kOrange - 3;
+
+            for(int view = 0; view < 2; ++view) {
+                const bool pull_view = view == 0;
+                std::vector<size_t> order;
+                for(size_t i = 0; i < sources.size(); ++i)
+                    if(!pull_view || sources[i].lead_frac >= min_lead) order.push_back(i);
+                std::sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+                    return pull_view ? std::abs(sources[a].pull) > std::abs(sources[b].pull) : sources[a].chi2 > sources[b].chi2;
+                });
+                const int nsrc = (int)order.size();
+                const int n_dropped = (int)sources.size() - nsrc;
+                const int npages = (nsrc + per_page - 1) / per_page;
+
+                float y_min, y_max;
+                double chi2_total = 0;
+                if(pull_view) {
+                    float minVal = -1.2f, maxVal = 1.2f;
+                    for(size_t i : order) {
+                        const SourcePull &sp = sources[i];
+                        minVal = std::min(minVal, (float)(sp.pull - sp.sigma_post));
+                        maxVal = std::max(maxVal, (float)(sp.pull + sp.sigma_post));
+                    }
+                    std::tie(y_min, y_max) = y_bounds(minVal, maxVal);
+                } else {
+                    // Log axis: a many-mode systematic can hold most of the chi^2 and
+                    // would flatten every other bar on a linear one. Four decades below the
+                    // largest value; smaller shares fall off the bottom.
+                    double top = 0;
+                    for(const auto &sp : sources) {
+                        top = std::max({top, sp.chi2, sp.chi2_exp + sp.chi2_exp_err});
+                        chi2_total += sp.chi2;
+                    }
+                    top = std::max(top, 1e-6);
+                    y_max = (float)std::pow(10.0, std::ceil(std::log10(1.2 * top)));
+                    y_min = y_max * 1e-4f;
+                }
+                // A fraction f of the axis height above y, on either scale.
+                auto up = [&](double y, double f) {
+                    return pull_view ? y + f * (y_max - y_min) : y * std::pow((double)y_max / y_min, f);
+                };
+                const float label_y = (float)up(y_min, -0.04);
+
+                for(int pg = 0; pg < npages; ++pg) {
+                    c->Clear();
+                    c->SetLogy(pull_view ? 0 : 1);
+                    const int start = pg * per_page;
+                    const int end = std::min(start + per_page, nsrc);
+
+                    TH1F *frame = new TH1F((filename+"_frame_covsrc"+std::to_string(view)+"_"+std::to_string(pg)).c_str(), "", per_page, start, start + per_page);
+                    frame->SetMinimum(y_min);
+                    frame->SetMaximum(y_max);
+                    frame->SetStats(0);
+                    frame->GetXaxis()->SetLabelSize(0);
+                    frame->GetXaxis()->SetTickLength(0);
+                    frame->GetYaxis()->SetTitle(pull_view ? "Leading-mode pull (prior #sigma = 1)" : "Share of the covariance pull #chi^{2}");
+                    frame->GetYaxis()->SetTitleSize(axis_label);
+                    frame->GetYaxis()->SetLabelSize(axis_label);
+                    frame->GetYaxis()->SetTitleOffset(1.0);
+                    frame->Draw("AXIS");
+
+                    TBox *prior_band = nullptr;
+                    if(pull_view) {
+                        prior_band = new TBox((float)start, -1.0f, (float)end, 1.0f);
+                        prior_band->SetFillColor(kGray);
+                        prior_band->SetFillStyle(1001);
+                        prior_band->SetLineColor(kGray+1);
+                        prior_band->SetLineWidth(1);
+                        prior_band->Draw("same");
+                    }
+
+                    // Pull pages, two colours: one mode carries the systematic, or it does not.
+                    // A chi^2 share is the systematic's total over all its modes: one colour.
+                    TGraphAsymmErrors *bars[2] = {new TGraphAsymmErrors(), new TGraphAsymmErrors()};
+                    TGraphErrors *expect = new TGraphErrors();
+                    for(int j = start; j < end; ++j) {
+                        const SourcePull &sp = sources[order[j]];
+                        TGraphAsymmErrors *g = bars[!pull_view || sp.lead_frac >= single_mode ? 0 : 1];
+                        const int np = g->GetN();
+                        if(pull_view) {
+                            g->SetPoint(np, j + 0.5f, sp.pull);
+                            g->SetPointError(np, bar_halfwidth, bar_halfwidth, sp.sigma_post, sp.sigma_post);
+                        } else {
+                            if(sp.chi2 > y_min) { // bar from the bottom of the log frame
+                                g->SetPoint(np, j + 0.5f, y_min);
+                                g->SetPointError(np, bar_halfwidth, bar_halfwidth, 0.0, sp.chi2 - y_min);
+                            }
+                            if(sp.chi2_exp > y_min) {
+                                const int ne = expect->GetN();
+                                expect->SetPoint(ne, j + 0.5f, sp.chi2_exp);
+                                expect->SetPointError(ne, 0.0, sp.chi2_exp_err);
+                            }
+                        }
+                    }
+                    bars[0]->SetFillColor(kBlue-7);
+                    bars[0]->SetLineColor(kBlue-8);
+                    bars[1]->SetFillColor(multi_col);
+                    bars[1]->SetLineColor(multi_col);
+                    for(TGraphAsymmErrors *g : bars) {
+                        g->SetFillStyle(1001);
+                        g->SetLineWidth(1);
+                        if(g->GetN()) g->Draw("2 same");
+                    }
+                    if(pull_view) {
+                        for(float y : {0.0f, 1.0f, -1.0f}) {
+                            TLine *l = new TLine(start, y, start + per_page, y);
+                            l->SetLineStyle(y == 0.0f ? 2 : 3);
+                            l->SetLineColor(kGray+2);
+                            l->SetLineWidth(1);
+                            l->Draw();
+                        }
+                    } else {
+                        expect->SetMarkerStyle(20);
+                        expect->SetMarkerSize(0.6);
+                        expect->SetLineWidth(1);
+                        expect->Draw("P same");
+                    }
+
+                    for(int j = start; j < end; ++j) {
+                        const SourcePull &sp = sources[order[j]];
+                        TLatex *t = new TLatex(j + 0.5f, label_y, sp.label.c_str());
+                        t->SetTextAlign(13);
+                        t->SetTextSize(x_label);
+                        t->SetTextAngle(-45);
+                        t->Draw();
+
+                        // Pull pages: share of the systematic's variance its leading mode carries,
+                        // printed at the bar of every systematic below the single-mode threshold.
+                        if(!pull_view || sp.lead_frac >= single_mode) continue;
+                        const double bar_top = sp.pull + sp.sigma_post;
+                        const double bar_bot = sp.pull - sp.sigma_post;
+                        const double text_len = 0.12; // axis fraction a rotated "100%" needs
+                        const bool above = up(bar_top, 0.015 + text_len) < y_max;
+                        char buf[32];
+                        snprintf(buf, sizeof(buf), "%.0f%%", 100.0 * sp.lead_frac);
+                        TLatex *ft = new TLatex(j + 0.5f, above ? std::min(up(bar_top, 0.015), up(y_max, -text_len)) : up(bar_bot, -0.015), buf);
+                        ft->SetTextAlign(above ? 12 : 32);
+                        ft->SetTextAngle(90);
+                        ft->SetTextFont(42);
+                        ft->SetTextSize(std::max(0.018f, 0.8f * x_label));
+                        ft->SetTextColor(kOrange + 4);
+                        ft->Draw();
+                    }
+
+                    // Short lines only: the box is a quarter of the canvas wide.
+                    TLegend *leg = new TLegend(0.73, pull_view ? 0.44 : 0.66, 0.995, 0.92);
+                    leg->SetFillStyle(1001);
+                    leg->SetBorderSize(1);
+                    leg->SetTextSize(0.022f);
+                    leg->SetMargin(0.18);
+                    char thr[64];
+                    auto note = [&](const char *text) { leg->AddEntry((TObject*)nullptr, text, ""); };
+                    if(pull_view) {
+                        leg->AddEntry(prior_band, "Pre-fit #pm1#sigma (prior)", "f");
+                        leg->AddEntry(bars[0], "Post-fit pull #pm1#sigma", "f");
+                        snprintf(thr, sizeof(thr), "(leading mode #geq %.0f%%", 100.0 * single_mode);
+                        note(thr);
+                        note("of its variance)");
+                        leg->AddEntry(bars[1], "Leading mode only", "f");
+                        snprintf(thr, sizeof(thr), "(%.0f#minus%.0f%%: share at bar)", 100.0 * min_lead, 100.0 * single_mode);
+                        note(thr);
+                        note("+ raises predicted rate");
+                    } else {
+                        leg->AddEntry(bars[0], "#chi^{2} share u^{T}W#Sigma_{i}Wu", "f");
+                        note("(all modes of the syst.)");
+                        leg->AddEntry(expect, "Expected, model right", "pe");
+                        note("(mean #pm spread)");
+                    }
+                    leg->Draw();
+
+                    TLatex *pt = new TLatex();
+                    pt->SetNDC();
+                    pt->SetTextFont(42);
+                    pt->SetTextSize(0.028f);
+                    pt->SetTextAlign(13);
+                    char pbuf[160];
+                    if(pull_view && n_dropped) snprintf(pbuf, sizeof(pbuf), "Covariance systematics %d#minus%d of %d (largest pull first; %d with leading mode < %.0f%% not shown)", start, end - 1, nsrc, n_dropped, 100.0 * min_lead);
+                    else if(pull_view) snprintf(pbuf, sizeof(pbuf), "Covariance systematics %d#minus%d of %d (largest pull first)", start, end - 1, nsrc);
+                    else snprintf(pbuf, sizeof(pbuf), "Covariance systematics %d#minus%d of %d (largest #chi^{2} share first, sum = %.2f)", start, end - 1, nsrc, chi2_total);
+                    pt->DrawLatex(0.09, 0.985, pbuf);
+
+                    drawVersionWatermark(c);
+                    c->Update();
+                    c->Print(filename.c_str());
+                }
+            }
+        }
+        c->SetLogy(0);
         c->Print((filename+"]").c_str());
         delete c;
 
         if(drawn_objs) {
+            if(sources.size()) {
+                TTree *t = new TTree("covsource_pulls", "Per-systematic covariance pulls (leading mode) and chi2 shares");
+                t->SetDirectory(nullptr);
+                std::string bname;
+                double bpull, bsigma, bchi2, bexp, bexperr, blead, bvar;
+                t->Branch("name", &bname);
+                t->Branch("pull", &bpull);
+                t->Branch("sigma_post", &bsigma);
+                t->Branch("chi2", &bchi2);
+                t->Branch("chi2_expected", &bexp);
+                t->Branch("chi2_expected_err", &bexperr);
+                t->Branch("lead_frac", &blead);
+                t->Branch("var_frac", &bvar);
+                for(const auto &sp : sources) {
+                    bname = sp.name; bpull = sp.pull; bsigma = sp.sigma_post; bchi2 = sp.chi2;
+                    bexp = sp.chi2_exp; bexperr = sp.chi2_exp_err; blead = sp.lead_frac; bvar = sp.var_frac;
+                    t->Fill();
+                }
+                t->ResetBranchAddresses();
+                auto old = drawn_objs->find("covsource_pulls");
+                if(old != drawn_objs->end()) delete old->second;
+                (*drawn_objs)["covsource_pulls"] = t;
+            }
+
             // Full mode list (not capped at maxShow) for the ROOT file.
             TGraphAsymmErrors *mode_g = new TGraphAsymmErrors((int)k);
             for(size_t j = 0; j < k; ++j) {

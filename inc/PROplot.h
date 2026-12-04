@@ -487,6 +487,10 @@ namespace PROfit{
      * descending); then the per-bin conditional shift divided by the pre-fit bin
      * sigma, with the posterior/pre-fit width ratio as the bar height (bins outside the fit
      * — inactive, or zero statistical variance, i.e. zero data under neyman — are hatched).
+     * Last come the per-systematic pages, the total covariance split back into its named
+     * sources (PROsyst::CovarianceNames, mcstat included). The pull of each source's leading
+     * eigenmode with its posterior width, and each source's share u^T W Sigma_i W u of 
+     * the covariance pull chi^2 against its expectation tr(Sigma_i W).
      * Everything is evaluated analytically at the best fit, matching PROerrorbar::center_shift.
      * C is the fit metric's statistical variance (conditioningStatVariances), or its full
      * matrix for overlapping analyses (conditioningStatCovariance).
@@ -499,7 +503,8 @@ namespace PROfit{
      * @param filename   Output PDF path (multi-page).
      * @param var_index  Variable (binning) index.
      * @param drawn_objs Optional map to receive named clones of the drawn graphs for
-     *                   persistence in the output ROOT file.
+     *                   persistence in the output ROOT file, plus the per-systematic TTree
+     *                   "covsource_pulls".
      * @param metric     Fit metric supplying C; null = Neyman (the data).
      * @return 0 if the PDF was drawn, 1 if skipped (no covariance systematics, mismatched
      *         data, or nothing to constrain).
