@@ -13,7 +13,7 @@ PROpt::PROpt(int argc, char **argv) {
         app.add_option("-n, --nthread", nthread, "Number of threads to parallelize over.")->default_val(1);
         app.add_option("-m,--max", maxevents, "Max number of events to run over.");
         app.add_option("--syst-throws", syst_throws, "Number of random throws per spline when converting splines to covariance matrices (spline_to_covariance systematics, and the plot fractional-systematics/covariance breakdowns). Only used where the conversion has no closed form (visible-decay models, quadratic spline groups); every other spline is converted exactly. Default 500.")->check(CLI::PositiveNumber);
-        app.add_option("-c, --chi2", chi2, "Which chi2 function to use. Options: neyman (default; stat cov = diag(data)), pearson (stat cov = diag(prediction)), CNP, poisson. Legacy aliases PROchi, PROCNP, Poisson accepted.")->default_str("neyman");
+        CLI::Option *chi2_opt = app.add_option("-c, --chi2", chi2,"Which chi2 function to use. Options: neyman (default; stat cov = diag(data)), pearson (stat cov = diag(prediction)), CNP, poisson. Legacy aliases PROchi, PROCNP, Poisson accepted.")->default_str("neyman");
         app.add_option("-d, --data", data_xml, "Load from a seperate data xml/data file instead of signal injection. Only used with plot subcommand.")->default_str("");
         app.add_option("-i, --inject", fake_data_osc_params, "Physics parameters to inject as fake-data true signal. Example: dmsq 3 sinsq2thmm 0.25")->expected(-1);
         app.add_option("--inject-data", inject_data_osc_params, "Physics parameters to inject into real data by reweighting it with the data config's own <model> (a <model> inside <data>, or <data inherit_model=\"true\">). Requires real data (-d/--data or an embedded <data> section) and cannot be used with fc or fc-adaptive. Example: dmsq 3 sinsq2thmm 0.25")->expected(-1);
@@ -462,6 +462,7 @@ PROpt::PROpt(int argc, char **argv) {
         // here, so the decision is made in resolve_fit_presets() once it does. All this
         // records is whether the user chose a preset themselves (which is always honoured).
         preset_user_set = preset_opt->count() > 0;
+        chi2_user_set = chi2_opt->count() > 0;
 
         // FC throws its toys around the -i/--inject truth point; data reweighted by
         // --inject-data is not that ensemble, so the two cannot be combined.
