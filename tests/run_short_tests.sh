@@ -1124,6 +1124,11 @@ expect_fail t92aweightmaps --use-fake-data global
 grep_check t92bweightmapsmsg logs/t92aweightmaps.log "<WeightMaps> is no longer supported" "refused, naming weight_N and include_only_weights"
 COMMON=("${SAVED_COMMON[@]}")
 
+# --- 30. A mistyped fc-adaptive --mode is refused ------------------------------------
+# It used to warn and run build-mesh, overwriting <tag>_mesh.bin.
+expect_fail t93aafcmodetypo fc-adaptive --mode init-bnak
+grep_check t93bafcmodemsg logs/t93aafcmodetypo.log "init-bnak" "the error names the bad --mode value"
+
 note "----------------------------------------------------------------------"
 note "RESULT: $PASS passed, $FAIL failed  (outputs in $RUNDIR)"
 exit "$FAIL"

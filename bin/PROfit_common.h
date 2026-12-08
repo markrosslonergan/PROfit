@@ -137,6 +137,7 @@ struct PROpt {
     std::string analysis_tag = "PROfit";
     std::string output_tag = "v1";
     std::string chi2 = "neyman";
+    bool chi2_user_set = false; ///< True if -c/--chi2 was given (command line or --config), for the start-of-run log.
     bool show_fit_help = false;
     bool eventbyevent=false;
     bool shapeonly = false;

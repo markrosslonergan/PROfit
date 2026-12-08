@@ -3,10 +3,12 @@
 # make_tutorial_plots.sh — regenerate every plot referenced in
 # docs/tutorials/PROfit_Tutorial_v2.md.
 #
-# Runs each command exactly as shown in the tutorial (tag TUT, seed 405)
-# against the fake ND+FD SBN config working_dir/Neutrino2026/fake_sbn_v2.xml.
-# Outputs (PDFs/ROOT/txt) land in one run directory; every "PLOT PLACEHOLDER"
-# in the tutorial names a file this script produces.
+# Runs the tutorial's commands behind its figures (tag TUT, seed 405) against
+# the fake ND+FD SBN config docs/tutorials/fake_sbn_v2.xml, copied to
+# tutorial.xml in the run directory with its MC paths pointed at
+# PROFIT_TEST_MCDIR. Outputs (PDFs/ROOT/txt) land in that run directory; every
+# figure caption in the tutorial names a file this script produces, and
+# make_tutorial_figures.sh renders them to the PNGs in figures/.
 #
 # Usage:
 #   docs/tutorials/make_tutorial_plots.sh
@@ -22,7 +24,8 @@
 #   NTHREADS           Threads for fits (default: 8)
 #   SEED               RNG seed (default: 405, as in the tutorial)
 #   PRESET             Optional --preset (e.g. fast) applied to every fit;
-#                      unset = PROfit default (good). Use fast for a quick
+#                      unset = PROfit default (grad-good global fit,
+#                      grad-fast scans). Use fast for a quick
 #                      smoke run; leave unset for tutorial-quality plots.
 #   RUN_EXPENSIVE      1 = also run the heavy extras (Brazil-band surface,
 #                      no-flux comparison surface). Default 0.
@@ -93,30 +96,31 @@ note "  threads: $NTHREADS  seed: $SEED  preset: ${PRESET:-<default>}  expensive
 note "  git: $(git -C "$REPO" rev-parse --short HEAD 2>/dev/null || echo unknown)"
 note "----------------------------------------------------------------------"
 
-# --- Section 3: process (creates TUT_prop.bin / TUT_syst.bin) -----------------
+# --- Section 4: process (creates TUT_prop.bin / TUT_syst.bin) -----------------
 run_step process process
 [ -f "${TAG}_prop.bin" ] || { note "FATAL: process produced no ${TAG}_prop.bin; aborting."; exit 98; }
 
-# --- Section 4: plot -----------------------------------------------------------
-run_step plotcv   plot
+# --- Section 5: plot -----------------------------------------------------------
+run_step plotcv   plot --with-covar
 run_step plotinj  "${INJECT[@]}" plot
 run_step plotsyst "${INJECT[@]}" --inject-systs Flux1 1.0 DetSys2 -2.0 plot
 run_step plotspl  plot --with-splines
 run_step plotbsub plot --bkg-subtract background
 
-# --- Section 5: global fits -----------------------------------------------------
-run_step glob1   "${INJECT[@]}" global
+# --- Section 6: global fits -----------------------------------------------------
+run_step glob1   "${INJECT[@]}" global --mcmc-correlations
 run_step globcnp -c CNP global
-run_step globpoi -c poisson global
+# poisson has no covariance term: drop the MC-stat and covariance systematics.
+run_step globpoi -c poisson --exclude-systs MCStat RPA_CCQE NormCCMEC CoulombCCQE MaCCRES MvCCRES global
 # Pull distributions need a fluctuated dataset (Asimov pulls are all 0).
 run_step globpe  --pseudo-experiment global
 
-# --- Section 6: profile ---------------------------------------------------------
+# --- Section 7: profile ---------------------------------------------------------
 run_step prof1  "${INJECT[@]}" profile
 run_step probe1 "${INJECT[@]}" profile --probe
 run_step profso --syst-only profile --probe
 
-# --- Section 7: surfaces --------------------------------------------------------
+# --- Section 8: surfaces --------------------------------------------------------
 run_step surf1    surface -g 30 "${AXES[@]}"
 run_step surfstat --statonly surface -g 30 "${AXES[@]}"
 run_step surfamr  surface "${AXES[@]}" --surface-amr --amr-initial 10 --amr-levels 3 \
@@ -130,7 +134,7 @@ else
     note "SKIP  surfnoflux, surfbrz (set RUN_EXPENSIVE=1)"
 fi
 
-# --- Section 8: FC and adaptive FC ----------------------------------------------
+# --- Section 9: FC and adaptive FC ----------------------------------------------
 run_step fc1 "${INJECT[@]}" fc -u 500
 
 # All fc-adaptive stages of one study must share the same -o (artifacts chain).
@@ -141,12 +145,14 @@ run_step afc         "${AFC[@]}" --mode init-bank --n-pe-min 25 --n-pe-max 400
 mv -f "logs/afc.log" "logs/afc_bank.log" 2>/dev/null
 run_step afc         "${AFC[@]}" --mode print-bank
 mv -f "logs/afc.log" "logs/afc_print.log" 2>/dev/null
-run_step afc         "${AFC[@]}" --mode asimov
+# asimov/brazil decide a cell only with >= max(10, --n-pe-min) PEs (default 50),
+# so pass the init-bank value.
+run_step afc         "${AFC[@]}" --mode asimov --n-pe-min 25
 mv -f "logs/afc.log" "logs/afc_asimov.log" 2>/dev/null
-run_step afc         "${AFC[@]}" --mode brazil --n-brazil-throws 50
+run_step afc         "${AFC[@]}" --mode brazil --n-pe-min 25 --n-brazil-throws 50
 mv -f "logs/afc.log" "logs/afc_brazil.log" 2>/dev/null
 
-# --- Section 9: PROjector -------------------------------------------------------
+# --- Section 10: PROjector ------------------------------------------------------
 run_step pj --projector-prefit "_ND_" global
 CONSTRAINT="${TAG}_pj_PROjector_constraint.bin"
 if [ -f "$CONSTRAINT" ]; then
@@ -166,5 +172,5 @@ run_step frplot  "${INJECT[@]}" --fit-region "_numu_" plot
 
 note "----------------------------------------------------------------------"
 note "Done: $PASS passed, $FAIL failed. Outputs in $RUNDIR"
-note "Tutorial placeholders map to: ${TAG}_<step>_*.pdf"
+note "Tutorial figures come from ${TAG}_<step>_*.pdf; render them with make_tutorial_figures.sh"
 exit "$FAIL"

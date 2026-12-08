@@ -2,6 +2,7 @@
 #include "PROlog.h"
 #include <cctype>
 #include <cmath>
+#include <iomanip>
 #include <limits>
 #include <cstdlib>
 #include <cstring>
@@ -1461,7 +1462,7 @@ int PROconfig::LoadFromXML(const std::string &filename){
                 // Detector(s) - use m_detector_names.size() since m_num_detectors isn't set yet
                 for(size_t id = 0; id < m_detector_names.size(); id++) {
                     dvXml << "<detector name=\"" << XmlEscape(m_detector_names[id]) << "\" pot=\"";
-                    dvXml << std::scientific << m_det_pot[id] << "\" />\n";
+                    dvXml << std::setprecision(std::numeric_limits<double>::max_digits10) << m_det_pot[id] << "\" />\n";
                 }
                 dvXml << "\n";
 
@@ -1954,6 +1955,7 @@ int PROconfig::LoadFromXML(const std::string &filename){
                         int binning_num;
                         sscanf(binning, "var%i", &binning_num);
                         m_mcgen_variation_binning_map[wt] = binning_num;
+                        m_mcgen_variation_binning_explicit.insert(wt);
                     } else {
                         log<LOG_WARNING>(L"%1% || Unrecognized binning '%2%' for systematic %3%. Defaulting to reco bins.") 
                             % __func__ % binning % wt.c_str();
@@ -2553,10 +2555,11 @@ int PROconfig::LoadFromXML(const std::string &filename){
         }
         dataXml << "\n";
 
-        // Detector(s) — format pot in scientific notation to preserve precision
+        // Detector(s): pot at full double precision, so it reads back bit-identical
+        // (SameChannels compares it exactly).
         for(size_t id = 0; id < m_num_detectors; id++) {
             dataXml << "<detector name=\"" << XmlEscape(m_detector_names[id]) << "\" pot=\"";
-            dataXml << std::scientific << m_det_pot[id] << "\" />\n";
+            dataXml << std::setprecision(std::numeric_limits<double>::max_digits10) << m_det_pot[id] << "\" />\n";
         }
         dataXml << "\n";
 
@@ -3353,11 +3356,17 @@ uint32_t PROconfig::CalcHash() const{
     uint32_t hash;
     std::ostringstream unique_string;
 
-    //Very quik hash, not including all important bits but a good start for now
+    // Every XML input that process bakes into the caches (_prop.bin, _syst.bin, and for a
+    // data config _data.bin) must be in here, or editing it silently reuses a stale cache.
+    // Inputs read fresh on every run (<model>, <correlation>, prior/center/prior_type,
+    // plotname, tag, mirror, plot=) are left out, so editing them needs no re-process.
+    // Numbers at full precision with separators, so a 7th-digit change is not lost.
+    unique_string << std::setprecision(std::numeric_limits<double>::max_digits10);
     auto vecToString = [](const auto& vec) -> std::string {
         std::ostringstream oss;
+        oss << std::setprecision(std::numeric_limits<double>::max_digits10);
         for (const auto& v : vec) {
-            oss << v;
+            oss << v << ",";
         }
         return oss.str();
     };
@@ -3407,12 +3416,56 @@ uint32_t PROconfig::CalcHash() const{
 
     for(const auto& vec: m_branch_variables){
         for(const auto& br: vec){
-            unique_string << br->associated_hist << br->associated_systematic << br->model_rule;
+            unique_string << br->associated_hist << br->associated_systematic << br->model_rule
+                          << "|cv" << br->central_value << "|is" << br->include_systematics;
             for(const auto& v: br->variable_names){
                 unique_string << v;
             }
         }
     }
+
+    // MC files and exposure (event weight = det_pot / pot * scale / partial_load_frac).
+    // The filename is hashed as written: adding files that a wildcard now matches, or
+    // editing a ROOT file in place, still needs an explicit `process`.
+    for (double pot : m_det_pot) unique_string << "dpot" << pot << "|";
+    for (size_t fid = 0; fid < m_mcgen_file_name.size(); ++fid)
+        unique_string << "mc" << fid << ":" << m_mcgen_file_name[fid] << "|" << m_mcgen_tree_name[fid]
+                      << "|" << m_mcgen_pot[fid] << "|" << m_mcgen_scale[fid] << "|" << m_mcgen_maxevents[fid]
+                      << "|" << m_mcgen_partial_load_frac[fid] << "|" << vecToString(m_mcgen_file_friend_treename_map[fid]);
+
+    // Systematic settings stored in the cached SystStructs.
+    for (const auto& [name, type] : m_mcgen_variation_type_map) unique_string << "type:" << name << "=" << type << "|";
+    // Explicit binning="varN" only: the default follows the fit variable, which is not hashed
+    // on purpose (switching it needs no re-process; norm_binning_check warns instead).
+    for (const auto& name : m_mcgen_variation_binning_explicit) unique_string << "bin:" << name << "=" << m_mcgen_variation_binning_map.at(name) << "|";
+    for (const auto& [name, k] : m_mcgen_variation_knobval_override) unique_string << "knobs:" << name << "=" << vecToString(k) << "|";
+    for (const auto& [name, f] : m_mcgen_variation_external_filename_map) unique_string << "file:" << name << "=" << f << "|";
+    for (const auto& [name, w] : m_mcgen_explicit_weights) unique_string << "weights:" << name << "=" << vecToString(w) << "|";
+    for (const auto& [name, xy] : m_mcgen_variation_histaxisvars_map) unique_string << "axes:" << name << "=" << xy[0] << "," << xy[1] << "|";
+    for (const auto& [name, on] : m_mcgen_variation_force_0_cv) unique_string << "f0cv:" << name << "=" << on << "|";
+    for (const auto& [name, w] : m_mcgen_variation_include_only_weights) unique_string << "only:" << name << "=" << vecToString(w) << "|";
+    for (const auto& [name, r] : m_mcgen_variation_restrict) unique_string << "restrict:" << name << "=" << r.first << "," << r.second << "|";
+    for (const auto& [name, n] : m_mcgen_variation_num_decomp_knobs) unique_string << "nknobs:" << name << "=" << n << "|";
+    for (const auto& [name, on] : m_mcgen_variation_include_resid_cov) unique_string << "resid:" << name << "=" << on << "|";
+    unique_string << "deny:" << vecToString(m_mcgen_variation_denylist) << "|";
+
+    // HistVar inputs, including the histogram contents (read while parsing), so editing a
+    // variation file in place is caught too.
+    for (const auto& [name, files] : m_histvar_files_map)
+        for (const auto& [file, hist] : files) unique_string << "hv:" << name << "=" << file << ":" << hist << "|";
+    for (const auto& [name, k] : m_histvar_knobvals_map) unique_string << "hvknobs:" << name << "=" << vecToString(k) << "|";
+    for (const auto& [name, subs] : m_histvar_subchannels_map) unique_string << "hvsub:" << name << "=" << vecToString(subs) << "|";
+    auto histToString = [](const TH1* h) -> std::string {
+        std::ostringstream oss;
+        oss << std::setprecision(std::numeric_limits<double>::max_digits10);
+        if (!h) return "null";
+        for (int i = 0; i < h->GetNcells(); ++i) oss << h->GetBinContent(i) << ",";
+        return oss.str();
+    };
+    for (const auto& [name, hists] : m_mcgen_variation_hist1d_map)
+        for (const TH1* h : hists) unique_string << "h1:" << name << "=" << histToString(h) << "|";
+    for (const auto& [name, hists] : m_mcgen_variation_hist2d_map)
+        for (const TH2* h : hists) unique_string << "h2:" << name << "=" << histToString(h) << "|";
 
     log<LOG_DEBUG>(L"%1% || MurmurHash input uniue string %2% ") % __func__ % unique_string.str().c_str();
 
@@ -3524,7 +3577,7 @@ PROconfig PROconfig::BuildDetVarConfig(size_t file_index) const {
         pos = xml_str.find(pot_placeholder);
         if(pos != std::string::npos) {
             std::ostringstream pot_ss;
-            pot_ss << std::scientific << dvfile.pot;
+            pot_ss << std::setprecision(std::numeric_limits<double>::max_digits10) << dvfile.pot;
             xml_str.replace(pos, pot_placeholder.size(), pot_ss.str());
         }
 

@@ -76,7 +76,7 @@ grid() {
     rm -f "$TMP"/part*.png
 }
 
-# --- Section 4: plot ----------------------------------------------------------
+# --- Section 5: plot ----------------------------------------------------------
 grid TUT_plotcv_PROplot_Variable_0_CV        2x2  1 2 3 4
 grid TUT_plotcv_PROplot_Variable_0_ErrorBand 2x2  1 2 3 4
 page TUT_plotcv_PROplot_Covar                1     # collapsed correlation matrix
@@ -87,26 +87,26 @@ grid TUT_plotsyst_PROplot_Variable_0_ErrorBand 2x2  1 2 3 4
 page TUT_plotspl_PROplot_Spline              1     # example page
 grid TUT_plotbsub_PROplot_Variable_0_ErrorBand 2x2  1 2 3 4
 
-# --- Section 5: global --------------------------------------------------------
+# --- Section 6: global --------------------------------------------------------
 grid TUT_glob1_PROglobal_hists               2x2  1 2 3 4
 page TUT_glob1_PROglobal_postfit_correlation_matrix
 grid TUT_glob1_PROglobal_postfit_posteriors  2x2  1 5 8 11
 grid TUT_globpe_PROglobal_postfit_pull_distributions 1x2  1 2   # splines + covariance modes
 
-# --- Section 6: profile -------------------------------------------------------
+# --- Section 7: profile -------------------------------------------------------
 grid TUT_prof1_PROfile                       1x2  1 2
 page TUT_prof1_PROfile_1sigma
 grid TUT_prof1_PROfile_hists                 2x2  1 2 3 4
 grid TUT_probe1_PROfile                      1x2  1 2
 
-# --- Section 7: surfaces ------------------------------------------------------
+# --- Section 8: surfaces ------------------------------------------------------
 page TUT_surf1_surface
 page TUT_curve1_PROcurve
 page TUT_surfamr_surface
 page TUT_surfamr_amr_mesh
 page TUT_surfbrz_surface
 
-# --- Section 8: FC / adaptive FC ----------------------------------------------
+# --- Section 9: FC / adaptive FC ----------------------------------------------
 page TUT_afc_metamesh
 page TUT_afc_throws
 page TUT_afc_bank_summary
@@ -114,7 +114,7 @@ page TUT_afc_asimov_contour
 page TUT_afc_asimov_verdict
 page TUT_afc_brazil_band
 
-# --- Section 9: PROjector -----------------------------------------------------
+# --- Section 10: PROjector ----------------------------------------------------
 page TUT_pjprof_PROfile_1sigma
 page TUT_pjsurf_surface
 

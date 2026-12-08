@@ -621,6 +621,7 @@ namespace PROfit{
             std::map<std::string, std::string> m_mcgen_variation_type_map;
             std::map<std::string, std::string> m_mcgen_variation_plotname_map;
             std::map<std::string, int> m_mcgen_variation_binning_map;
+            std::set<std::string> m_mcgen_variation_binning_explicit; ///< Systematics with an explicit binning="varN". Only these binnings are hashed: the default follows the fit variable, which is deliberately not hashed.
             std::map<std::string, std::vector<double>> m_mcgen_variation_knobval_override;
             std::map<std::string, std::vector<std::string>> m_mcgen_variation_tags;
             std::map<std::string, std::vector<std::string>> m_mcgen_shapeonly_listmap; //a map of shape-only systematic and corresponding subchannels

@@ -728,17 +728,19 @@ void run_plot(const PROconfig &config, const PROpeller &prop, const PROmetric &m
         std::vector<std::string> first_plots;
         // Printed first, in this order
         if(options.with_subcovar){
-            std::vector<std::string> first_plots = {"collapsed_total_cor", "collapsed_total_frac_cov", "total_cor", "total_frac_cov"};
+            first_plots = {"collapsed_total_cor", "collapsed_total_frac_cov", "total_cor", "total_frac_cov"};
             plot_filters = {};
         }else{
-            std::vector<std::string> first_plots = {"collapsed_total_cor", "collapsed_total_frac_cov"};
+            first_plots = {"collapsed_total_cor", "collapsed_total_frac_cov"};
             // Any other matrix is printed only if its name contains one of these
             // (the full-resolution matrices make the PDF huge). Candidate for a command-line option.
             plot_filters = {"collapsed"};
         }
 
 
+        // No filters means every matrix is printed (--with-subcovar).
         auto passes_filter = [&](const std::string &name) {
+            if (plot_filters.empty()) return true;
             for (const auto &f : plot_filters)
                 if (name.find(f) != std::string::npos) return true;
             return false;

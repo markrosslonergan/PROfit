@@ -1,0 +1,204 @@
+<?xml version="1.0" ?>
+<!-- =========================================================================
+  PROfit XML template (v3.x syntax): two detectors, nue appearance + numu channels.
+  Tree/branch names match the fake SBN test sample (fake_sbn_mc_{ND,FD}.root);
+  replace them, the paths, the POTs and the systematics with your analysis's.
+  Names: never put "_" inside a mode/detector/channel/subchannel name.
+  In attributes/text write &amp; and &lt; for & and <.
+========================================================================== -->
+
+<mode name="nu"/>
+<!-- target exposure per detector; each MCFile is scaled from its own generated pot= -->
+<detector name="ND" pot="1e+21"/>
+<detector name="FD" pot="1e+21"/>
+
+<channel name="nue" plotname="CC #nu_{e} Selection">
+    <!-- var0: the fitting variable -->
+    <bins unit="Reconstructed Neutrino Energy [GeV]" min="0.1" max="3.0" nbins="16" fit="true"/>
+    <!-- var1: true L/E for the oscillation model only. plot="false" + not a syst binning =
+         carried-only (cheap). Range: cover L_max/E_min of the oscillating events (heed the
+         "raise the upper edge" WARNING). Width: <= min(1.24/dm2_max, 0.0125) km/GeV fast,
+         <= min(0.62/dm2_max, 0.006) accurate. Here 0-6 km/GeV in 0.0125 steps. -->
+    <bins unit="True L/E [km/GeV]" min="0" max="6" nbins="480" plot="false"/>
+    <!-- var2: a diagnostic distribution that gets plotted -->
+    <bins unit="True Neutrino Energy [GeV]" min="0" max="3" nbins="20"/>
+    <subchannel name="intrinsic"  plotname="Intrinsic #nu_{e} CC" color="#34A853"/>
+    <subchannel name="background" plotname="#nu_{e} Backgrounds" color="#FF6961"/>
+    <subchannel name="fullosc"    plotname="#nu_{#mu}#rightarrow#nu_{e}" color="#4285F4"/>
+    <subchannel name="cosmic"     plotname="Cosmics" color="#E37400"/>
+</channel>
+
+<channel name="numu" plotname="CC #nu_{#mu} Selection">
+    <bins unit="Reconstructed Neutrino Energy [GeV]" min="0.1" max="3.5" nbins="34" fit="true"/>
+    <bins unit="True L/E [km/GeV]" min="0" max="6" nbins="480" plot="false"/>
+    <bins unit="True Neutrino Energy [GeV]" min="0" max="3" nbins="20"/>
+    <subchannel name="signal"     plotname="#nu_{#mu} CC" color="#99CCFF"/>
+    <subchannel name="background" plotname="#nu_{#mu} Backgrounds" color="#FF6961"/>
+    <subchannel name="cosmic"     plotname="Cosmics" color="#E37400"/>
+</channel>
+
+<!-- Canonical model tag. Rule 0 = no oscillation; rule 1 = numu->nue appearance.
+     variable_index points at the true-L/E <bins> above (var1). -->
+<model tag="SBL_2flav_nueapp">
+    <rule index="0" name="No Osc"/>
+    <rule index="1" name="Nue Appearance"/>
+    <parameter name="L/E" variable_index="1"/>
+</model>
+
+<!-- ======================= Near detector MC ======================= -->
+<!-- pot = GENERATED exposure of this file (sum over all files for a wildcard/filelist) -->
+<MCFile treename="events/selected" filename="/path/to/fake_sbn_mc_ND.root" pot="1e+21">
+    <!-- systematic weight trees, aligned entry by entry with the main tree;
+         weight branches must be real std::vector<double> -->
+    <friend treename="events/multisigmaTree"/>
+    <friend treename="events/multisimTree"/>
+    <friend treename="events/variationTree"/>
+    <!-- one <variable> per <bins>, IN THE SAME ORDER; weight_N factors multiply -->
+    <!-- The numbers in weight_2 (5*, 0.2*, ...) are the fake sample's own exposure factors.
+         In a real config keep exposure in pot= (and scale=), not in weight_N. -->
+    <branch associated_subchannel="nu_ND_nue_intrinsic" model_rule="0"
+            weight_1="(category == 0)" weight_2="5*mcweight">
+        <variable>reco_visible_energy</variable>
+        <variable>true_baseline/(1000*true_neutrino_energy)</variable>
+        <variable>true_neutrino_energy</variable>
+    </branch>
+    <branch associated_subchannel="nu_ND_nue_background" model_rule="0"
+            weight_1="(category == 1)" weight_2="5*0.2*mcweight">
+        <variable>reco_visible_energy</variable>
+        <variable>true_baseline/(1000*true_neutrino_energy)</variable>
+        <variable>true_neutrino_energy</variable>
+    </branch>
+    <!-- the oscillating component: model_rule 1 -->
+    <branch associated_subchannel="nu_ND_nue_fullosc" model_rule="1"
+            weight_1="(category == 2)" weight_2="5*mcweight">
+        <variable>reco_visible_energy</variable>
+        <variable>true_baseline/(1000*true_neutrino_energy)</variable>
+        <variable>true_neutrino_energy</variable>
+    </branch>
+    <branch associated_subchannel="nu_ND_numu_signal" model_rule="0"
+            weight_1="(category == 3)" weight_2="mcweight">
+        <variable>reco_visible_energy</variable>
+        <variable>true_baseline/(1000*true_neutrino_energy)</variable>
+        <variable>true_neutrino_energy</variable>
+    </branch>
+    <branch associated_subchannel="nu_ND_numu_background" model_rule="0"
+            weight_1="(category == 4)" weight_2="0.5*mcweight">
+        <variable>reco_visible_energy</variable>
+        <variable>true_baseline/(1000*true_neutrino_energy)</variable>
+        <variable>true_neutrino_energy</variable>
+    </branch>
+</MCFile>
+<!-- beam-off / cosmics: incl_systematics="false" = no weight-based systematic acts on them
+     (not even type="norm"); their normalisation uncertainty is the norm_to_covariance below. -->
+<MCFile treename="events/offbeam" filename="/path/to/fake_sbn_mc_ND.root" pot="1e+21">
+    <branch associated_subchannel="nu_ND_nue_cosmic" model_rule="0" incl_systematics="false"
+            weight_1="(category == 10)" weight_2="5*0.1*mcweight">
+        <variable>reco_visible_energy</variable>
+        <variable>true_baseline/(1000*true_neutrino_energy)</variable>
+        <variable>true_neutrino_energy</variable>
+    </branch>
+    <branch associated_subchannel="nu_ND_numu_cosmic" model_rule="0" incl_systematics="false"
+            weight_1="(category == 11)" weight_2="0.75*mcweight">
+        <variable>reco_visible_energy</variable>
+        <variable>true_baseline/(1000*true_neutrino_energy)</variable>
+        <variable>true_neutrino_energy</variable>
+    </branch>
+</MCFile>
+
+<!-- ======================= Far detector MC ======================= -->
+<MCFile treename="events/selected" filename="/path/to/fake_sbn_mc_FD.root" pot="1e+21">
+    <friend treename="events/multisigmaTree"/>
+    <friend treename="events/multisimTree"/>
+    <friend treename="events/variationTree"/>
+    <branch associated_subchannel="nu_FD_nue_intrinsic" model_rule="0"
+            weight_1="(category == 0)" weight_2="5*mcweight">
+        <variable>reco_visible_energy</variable>
+        <variable>true_baseline/(1000*true_neutrino_energy)</variable>
+        <variable>true_neutrino_energy</variable>
+    </branch>
+    <branch associated_subchannel="nu_FD_nue_background" model_rule="0"
+            weight_1="(category == 1)" weight_2="5*0.2*mcweight">
+        <variable>reco_visible_energy</variable>
+        <variable>true_baseline/(1000*true_neutrino_energy)</variable>
+        <variable>true_neutrino_energy</variable>
+    </branch>
+    <branch associated_subchannel="nu_FD_nue_fullosc" model_rule="1"
+            weight_1="(category == 2)" weight_2="5*mcweight">
+        <variable>reco_visible_energy</variable>
+        <variable>true_baseline/(1000*true_neutrino_energy)</variable>
+        <variable>true_neutrino_energy</variable>
+    </branch>
+    <branch associated_subchannel="nu_FD_numu_signal" model_rule="0"
+            weight_1="(category == 3)" weight_2="mcweight">
+        <variable>reco_visible_energy</variable>
+        <variable>true_baseline/(1000*true_neutrino_energy)</variable>
+        <variable>true_neutrino_energy</variable>
+    </branch>
+    <branch associated_subchannel="nu_FD_numu_background" model_rule="0"
+            weight_1="(category == 4)" weight_2="0.5*mcweight">
+        <variable>reco_visible_energy</variable>
+        <variable>true_baseline/(1000*true_neutrino_energy)</variable>
+        <variable>true_neutrino_energy</variable>
+    </branch>
+</MCFile>
+<MCFile treename="events/offbeam" filename="/path/to/fake_sbn_mc_FD.root" pot="1e+21">
+    <branch associated_subchannel="nu_FD_nue_cosmic" model_rule="0" incl_systematics="false"
+            weight_1="(category == 10)" weight_2="5*0.007*mcweight">
+        <variable>reco_visible_energy</variable>
+        <variable>true_baseline/(1000*true_neutrino_energy)</variable>
+        <variable>true_neutrino_energy</variable>
+    </branch>
+    <branch associated_subchannel="nu_FD_numu_cosmic" model_rule="0" incl_systematics="false"
+            weight_1="(category == 11)" weight_2="0.15*mcweight">
+        <variable>reco_visible_energy</variable>
+        <variable>true_baseline/(1000*true_neutrino_energy)</variable>
+        <variable>true_neutrino_energy</variable>
+    </branch>
+</MCFile>
+
+<!-- ======================= Systematics ======================= -->
+<!-- binning= omitted: splines follow the fitting variable (as frozen at `process` time).
+     tag= groups systematics for plots and for the syst-list/exclude-systs options. -->
+<variation_list>
+    <allowlist type="mcstat" plotname="MC Stats" tag="other">MCStat</allowlist>
+
+    <!-- multisigma knobs -> fit parameters in sigma units -->
+    <allowlist type="spline" plotname="Flux1" tag="flux">Flux1</allowlist>
+    <allowlist type="spline" plotname="Flux2" tag="flux">Flux2</allowlist>
+    <allowlist type="spline" plotname="CrossSection1" tag="xsec">CrossSection1</allowlist>
+    <allowlist type="spline" plotname="CrossSection2" tag="xsec">CrossSection2</allowlist>
+    <!-- a detector systematic for one detector only -->
+    <allowlist type="spline" plotname="DetSys1" tag="det" apply_to_subchannel="_FD_">DetSys1</allowlist>
+
+    <!-- multisim universes -> fractional covariance, marginalised (not a parameter) -->
+    <allowlist type="covariance" plotname="RPA_CCQE" tag="xsec">RPA_CCQE</allowlist>
+    <allowlist type="covariance" plotname="MaCCRES" tag="xsec">MaCCRES</allowlist>
+
+    <!-- normalisation splines: PATTERN:fraction (keep fraction < 1/3), one fit parameter each,
+         100% correlated across the matched subchannels -->
+    <allowlist type="norm" plotname="FluxNorm_ND" tag="other">nu_ND_numu:0.02</allowlist>
+    <allowlist type="norm" plotname="FiducialVol_FD" tag="other">nu_FD:0.01</allowlist>
+    <!-- incl_systematics="false" (cosmic) subchannels ignore every weight-based systematic,
+         INCLUDING type="norm": give them a norm_to_covariance (fully correlated, marginalised)
+         or a flat (bin-uncorrelated) instead. One entry per detector: each entry is 100%
+         correlated across everything it matches, and ND and FD cosmics are independent. -->
+    <allowlist type="norm_to_covariance" plotname="CosmicNorm_ND" tag="other">nu_ND_.*_cosmic:0.05</allowlist>
+    <allowlist type="norm_to_covariance" plotname="CosmicNorm_FD" tag="other">nu_FD_.*_cosmic:0.05</allowlist>
+</variation_list>
+
+<!-- Optional: correlated priors between spline/norm systematics (not with PROjector)
+<correlation>Flux1 Flux2 0.3</correlation>
+-->
+
+<!-- Optional: real data, one "data" subchannel per channel (mode_detector_channel_data)
+<data>
+  <MCFile treename="events/selected" filename="/path/to/data_ND.root" pot="1e+21">
+    <branch associated_subchannel="nu_ND_nue_data" model_rule="0" weight_1="(selected == 1)">
+      <variable>reco_visible_energy</variable>
+      <variable>0</variable>
+      <variable>0</variable>
+    </branch>
+    ...
+  </MCFile>
+</data>
+-->

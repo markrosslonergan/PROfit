@@ -38,6 +38,7 @@ int main(int argc, char* argv[])
     log<LOG_WARNING>(L"%1% || ####################### PROfit version v%2% ######################") % __func__ % PROJECT_VERSION_STR ;
     log<LOG_WARNING>(L"%1% || ##################################################################") % __func__  ;
     log<LOG_WARNING>(L"%1% || PROfit commandline input arguments. xml: %2%, tag: %3%, output %4%, nthread: %5% ") % __func__ % options.xmlname.c_str() % options.analysis_tag.c_str() % options.output_tag.c_str() % options.nthread ;
+    log<LOG_WARNING>(L"%1% || PROfit chi2 metric: %2% (%3%)") % __func__ % options.chi2.c_str() % (options.chi2_user_set ? "-c" : "default");
 
     //Initilize configuration from the XML;
     // fit_variable (-1 unless --fit-variable was given) overrides the XML's fit="true" binning.

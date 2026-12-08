@@ -1,0 +1,34 @@
+# PROfit run card: PROfit --config run_card_example.toml [overrides...]
+# Keys = long option names without the leading "--", inner hyphens kept (file-verbosity,
+# not file_verbosity). Misspelled keys are SILENTLY ignored:
+# check the first log lines ("PROfit commandline input arguments") for what was used.
+# A [subcommand] section also RUNS that subcommand.
+
+xml      = "analysis.xml"
+tag      = "ANA"
+output   = "surf_v1"
+nthread  = 8
+seed     = 405
+log      = "surf_v1.log"
+file-verbosity = 3
+progress = true
+required-version = "v3.0.6-dev"     # refuse to run on any other build
+
+chi2     = "CNP"
+fixed-cov = true
+# cov-reference = ["sinsq2thme", 1e-10]
+preset   = ["grad-good", "grad-fast"]
+# inject = ["dmsq", 1, "sinsq2thme", 0.01]
+# exclude-systs = ["MCStat"]       # the XML's <allowlist type="mcstat"> name
+
+[surface]
+xvar = "sinsq2thme"
+yvar = "dmsq"
+xlo  = 1e-4
+xhi  = 1
+ylo  = 1e-2
+yhi  = 1e2
+surface-amr = true
+amr-initial = 10
+amr-levels  = 3
+amr-levels-chi2 = [2.30, 4.61, 5.99]

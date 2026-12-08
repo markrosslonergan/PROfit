@@ -1,6 +1,6 @@
-# PROfit v2.X Walk-Through Tutorial
+# PROfit v3 Walk-Through Tutorial
 
-This tutorial walks through the full PROfit v2.X workflow, from the conceptual
+This tutorial walks through the full PROfit v3 workflow, from the conceptual
 building blocks and XML configuration all the way to Feldman-Cousins, the
 PROjector two-stage fit, and sideband-only fit regions. Every plot shown here can be regenerated with the
 companion script [`make_tutorial_plots.sh`](make_tutorial_plots.sh) in this
@@ -9,8 +9,8 @@ from those PDFs by [`make_tutorial_figures.sh`](make_tutorial_figures.sh) —
 each figure caption names the exact output file it came from.
 
 > **Note:** This walk-through was developed and tested on the `project-SBN-dev`
-> branch of PROfit v2.X. If commands here disagree with `PROfit --help` on your
-> checkout, trust the binary.
+> branch of PROfit (version 3.0.6-dev at the time of writing). If commands here
+> disagree with `PROfit --help` on your checkout, trust the binary.
 
 Useful contacts and links:
 
@@ -19,10 +19,15 @@ Useful contacts and links:
 * Listserv: profit@listserv.fnal.gov
 
 > **Versioning:** this tutorial targets the **v2 release line and its v3
-> continuation** (development branch `project-SBN-dev`; the project version
-> was bumped to **3.0.0** in August 2026 — same XML schema, but changed
-> fitter defaults and post-fit covariance conventions, see the fitting and
-> plotting sections). Breaking XML changes were made in the v1→v2 update, so
+> continuation** (development branch `project-SBN-dev`, currently
+> **3.0.6-dev**). The version was bumped to **3.0.0** in August 2026, with
+> changed fitter defaults and post-fit covariance conventions (see the fitting
+> and plotting sections). Most v2 XMLs still load, but a few things an older
+> XML may contain are now refused when it is read: a `<WeightMaps>` block, a
+> `<bins2D>` written after a `<bins>` in the same channel, and `<correlation>`
+> entries that do not form a valid correlation matrix of Gaussian-prior
+> splines. Model tags were renamed (`nueapp` → `SBL_2flav_nueapp`, …); the old
+> tags still work as aliases, with a warning. Breaking XML changes were made in the v1→v2 update, so
 > v1.x XMLs will **not** work with v2/v3 binaries, and bugfixes are not
 > back-ported to the v1.1 line — use v2.1.1+ for anything new.
 
@@ -41,17 +46,31 @@ make -j4            # → build/bin/PROfit
 export PATH=$PATH:$PWD/bin   # optional
 ```
 
-The configuration used throughout is `working_dir/Neutrino2026/fake_sbn_v2.xml`:
+ROOT's `rootcling` must be on your `PATH` when `cmake` runs (source ROOT's
+`thisroot.sh`, or `spack load` it, first): the configure step calls it to
+generate the ROOT dictionary, and without it `cmake` stops on a missing
+`PROfit_dict.cxx`.
+
+The configuration used throughout is [`fake_sbn_v2.xml`](fake_sbn_v2.xml) in this directory:
 a **fake** two-detector (ND + FD) SBN-style setup with a νe appearance search
 (`SBL_2flav_nueapp` model: `dmsq`, `sinsq2thme`), two channels (`nue`, `numu`), and a
 realistic mix of spline, covariance, flat-normalisation, and MC-stat
 systematics. The MC files (`fake_sbn_mc_ND.root`, `fake_sbn_mc_FD.root`, ~1 GB
-each) live alongside the XML, or ping Mark Ross-Lonergan on Slack for a
-tarball. **These are toy files for teaching — do not use for physics results.**
+each) are not in the repository (the XML points at Mark's `/exp/uboone` area);
+ping Mark Ross-Lonergan on Slack for a tarball. **These are toy files for
+teaching — do not use for physics results.**
 
 
 All commands below use `tutorial.xml`, the tag `TUT`, and a fixed seed so your
-numbers should match.
+numbers should match. `tutorial.xml` is `fake_sbn_v2.xml` with every
+`<MCFile filename=>` pointed at your copy of the MC files:
+[`make_tutorial_plots.sh`](make_tutorial_plots.sh) writes it into its run
+directory (default `docs/tutorials/tutorial_run/`), taking the MC directory from
+`PROFIT_TEST_MCDIR`. To run the commands by hand, make it the same way:
+
+```bash
+sed -E 's|filename="[^"]*(fake_sbn_mc_[NF]D\.root)"|filename="/path/to/mc/\1"|' fake_sbn_v2.xml > tutorial.xml
+```
 
 ---
 
@@ -63,7 +82,7 @@ numbers should match.
 4. [Subcommand `process` — loading your files](#4-subcommand-process--loading-your-files)
 5. [Subcommand `plot` — exploring your spectra](#5-subcommand-plot--exploring-your-spectra)
 6. [Subcommand `global` — fitting and fitter configuration](#6-subcommand-global--fitting-and-fitter-configuration)
-7. [Subcommand `profile` — 1D profiled Δχ²](#7-subcommand-profile--1d-profiled-χ²)
+7. [Subcommand `profile` — 1D profiled Δχ²](#7-subcommand-profile--1d-profiled-δχ²)
 8. [Subcommand `surface` — 2D Wilks surfaces and AMR](#8-subcommand-surface--2d-wilks-surfaces-and-amr)
 9. [Feldman-Cousins: `fc` and `fc-adaptive`](#9-feldman-cousins-fc-and-fc-adaptive)
 10. [PROjector — two-stage pre-fit / projected fits](#10-projector--two-stage-pre-fit--projected-fits)
@@ -73,7 +92,7 @@ numbers should match.
 Appendices:
 
 * [Appendix A: regenerating every plot in this tutorial](#appendix-a-regenerating-every-plot-in-this-tutorial)
-* [Appendix B: available physics models](#appendix-b-available-physics-models-incpromodelh)
+* [Appendix B: available physics models](#appendix-b-available-physics-models-incpromodelh-incpromodels)
 * [Appendix C: the pre-fit and post-fit error bands, in full](#appendix-c-the-pre-fit-and-post-fit-error-bands-in-full)
 * [Appendix D: shape-only fits (`--shapeonly`), in full](#appendix-d-shape-only-fits---shapeonly-in-full)
 * [Appendix E: counting degrees of freedom (ndf)](#appendix-e-counting-degrees-of-freedom-ndf)
@@ -117,7 +136,7 @@ PROsyst (splines + fractional covariances)      PROpeller (per-event MC)
    │                                                 │
    └───────────────┬─────────────────────────────────┘
                    ▼
-   χ² metric (PROchi / PROCNP / Poisson)  ⇐ binds config, MC, systs, model, data
+   χ² metric (neyman / pearson / CNP / poisson)  ⇐ binds config, MC, systs, model, data
                    ▼
    PROfitter (Latin hypercube → particle swarm → L-BFGS-B)
                    ▼
@@ -169,7 +188,7 @@ in **σ units** of their knobs. Covariance-type systematics are *not* fit
 parameters — they are marginalized analytically inside the χ² covariance
 matrix.
 
-**The χ².** For the default `PROchi`:
+**The χ².** For the default metric, `neyman` (class `PROchi`):
 
 ```
 χ² = Δᵀ M⁻¹ Δ  +  Σ pulls(θ)
@@ -177,8 +196,9 @@ M  = stat  +  (collapsed, prediction-scaled fractional covariance)
 ```
 
 with a Gaussian pull term on every spline parameter (priors and centers
-configurable per systematic in the XML). `PROCNP` swaps the statistical term
-for the combined-Neyman-Pearson variance, and `Poisson` uses the
+configurable per systematic in the XML). `pearson` takes the statistical
+variance from the prediction instead of the data, `CNP` uses the
+combined-Neyman-Pearson variance, and `poisson` uses the
 Baker-Cousins likelihood-ratio sum. It has no covariance term, so it refuses
 to run while any covariance-type systematic (MC-stat included) is selected;
 drop them with `--exclude-systs`.
@@ -285,24 +305,27 @@ and without re-running `process`.
 </model>
 ```
 
-`tag` selects the physics model implemented in `inc/PROmodel.h`. Tags follow a
+`tag` selects the physics model, implemented in `inc/` + `src/PROmodels/`
+(base class `inc/PROmodel.h`). Tags follow a
 fixed `regime_model_parameterization(_NC)` convention
 (`SBL_2flav_numudis` = 3+1 νμ disappearance with parameters `dmsq`, `sinsq2thmm`;
 `SBL_2flav_nueapp` = 3+1 νμ→νe appearance with `dmsq`, `sinsq2thme`; also
 available: `SBL_2flav_nuedis`, the full three-parameter `SBL_3+1_Usq`
 (|Ue4|², |Uμ4|², Δm² with a unitarity constraint), several re-parameterized
 `SBL_3+1_*` variants, and NC-disappearance extensions (`*_NC`) — see
-section 7 for why those exist, and the model appendix at the bottom of this
-document for the convention itself plus every model's parameters, bounds, and
-rules; legacy pre-v3.1 tags like `nueapp` or `3+1` keep working as deprecated
+[Appendix B](#appendix-b-available-physics-models-incpromodelh-incpromodels)
+for why those exist, the convention itself, and every model's parameters,
+bounds, and rules; legacy pre-v3.1 tags like `nueapp` or `3+1` keep working as deprecated
 aliases). Each *rule* is an
 oscillation-weight
 function; **rule 0 always means "no oscillation" and is the default**. Every
 MC branch declares which rule applies to it, so e.g. intrinsic backgrounds
 sit on rule 0 while the fullosc component oscillates. The `<parameter>` line
 tells the model which channel variable holds true L/E (variable index 1,
-i.e. the second `<bins>` entry). The XML model block is pure bookkeeping —
-the actual oscillation logic lives in `PROmodel.h`.
+i.e. the second `<bins>` entry). The XML model block only configures the
+model — rules, kinematic inputs, and optionally Gaussian `<prior>`s on physics
+parameters and model options such as `bin_average=` or `density=` (all in
+Appendix B); the actual oscillation logic lives in the C++ model classes.
 
 **Cover every event with the kinematic binning.** In the default binned mode the
 model evaluates oscillation probabilities once per truth bin of that variable,
@@ -368,7 +391,12 @@ which expands the glob itself — a pattern matching no files is a fatal error),
 one `filename`/wildcard string (e.g. to split branches across blocks); and the
 `pot` attribute is the *generated* POT of that file — summed over every file
 the wildcard/filelist pulls in — from which events are scaled up to the
-detector `pot` declared at the top of the XML. One wildcard caveat: the config
+detector `pot` declared at the top of the XML. A subchannel may also be filled
+by `<branch>`es in several `<MCFile>`s. Each event is scaled by its own file's
+`pot`, so files holding different selections keep their own `pot`, while files
+that split one sample (production batches, say) must each give the combined
+`pot` of all of them, as for a wildcard. An `<MCFile>` without `pot` is read as
+`pot="1"`, with a warning. One wildcard caveat: the config
 hash sees only the pattern string, so new files appearing in a globbed
 directory do not invalidate the `_prop.bin`/`_syst.bin` caches — re-`process`
 with `--force`.
@@ -391,14 +419,14 @@ covariance carry the shared events. They are opt-in and described in
 </variation_list>
 ```
 
-The five main `type`s:
+The main `type`s:
 
 | type | Source | Becomes | Fit parameter? |
 |---|---|---|---|
 | `covariance` | multisim universes | fractional covariance matrix | no — marginalized analytically in the χ² |
 | `spline` | multisigma knobs (±1,2,3σ universes) | per-bin cubic response spline | yes, one per systematic, in σ units |
 | `mcstat` | finite MC statistics | diagonal MC-stat covariance | no |
-| `norm` | you, in the XML (`pattern:fraction`) | ONE spline parameter giving a flat ±fraction normalisation on every subchannel whose fullname contains the pattern — 100% correlated inside the match, uncorrelated outside | yes (a spline; fraction must be < 0.333) |
+| `norm` | you, in the XML (`pattern:fraction`) | ONE spline parameter giving a flat ±fraction normalisation on every subchannel whose fullname contains the pattern — 100% correlated inside the match, uncorrelated outside | yes (a spline in [max(−3, −1/fraction), 3], so the normalisation never goes negative) |
 | `flat` | you, in the XML (`pattern:fraction`) | diagonal-only covariance — the error is uncorrelated bin-by-bin | no |
 | `binned_unconstrained` | you, in the XML (a name; scope via `apply_to_subchannel`) | ONE free, un-pulled normalisation parameter **per bin** of the `binning` variable, shared by every matched subchannel — the bins float independently inside `scale_range` (default ×0 to ×10) with a uniform prior | yes, N of them, named `<name>_bin0..<name>_bin(N-1)`, in units of (scale − 1) |
 | `covariance_to_spline_uniform` | the SUM of the `covariance` entries matched by `sources="regex"` (which are then not built on their own) | the `num_decomp_knobs` leading eigenmodes of the fractional covariance become **free, un-pulled** linear splines inside `restrict` (default ±10σ of the mode); the remaining modes stay a Gaussian residual covariance (`include_resid_cov`, default on) | yes, N of them, named `<name>_decomp_knob_0..(N-1)`, in σ units of each mode |
@@ -407,8 +435,8 @@ The five main `type`s:
 `mcstat` you will almost always want on (finite MC statistics IS a
 systematic on the prediction); `norm` is the right tool for flux
 normalisations, POT/fiducial-volume errors and flat detector systematics
-(note the `nu_ICARUS:0.02`-style entries showing up as fit parameters in the
-global-fit tables later); `flat` is mostly for sensitivity tests and
+(the `nu_ND_numu:0.02`-style entries show up as fit parameters, under
+plotnames such as `FluxNorm_ND`, in the global-fit tables later); `flat` is mostly for sensitivity tests and
 worst-case scenarios.
 
 The `<allowlist>` attributes:
@@ -436,7 +464,9 @@ The `<allowlist>` attributes:
   The derivation is in `docs/best_practices/PROfit_best_practices.pdf`
   (section 7.2). The default is baked into `_syst.bin` at `process` time: if
   you later switch the fitting variable, re-run `process` so unqualified
-  systematics are rebuilt in the new one.
+  systematics are rebuilt in the new one. PROfit warns when a `norm` is binned
+  in another variable than the fitted one: events outside that variable's
+  range are left unshifted, so the norm acts weaker than declared.
 * `knobvals` — for splines, the knob values if not stored in the file, as a
   space-separated list (default `-3 -2 -1 0 1 2 3`).
 * `prior=` / `center=` — override the default N(0,1) Gaussian pull;
@@ -450,9 +480,9 @@ The `<allowlist>` attributes:
   Every throw of the prior (FC/Brazil/fc-adaptive pseudo-experiments and the
   pre-fit error band) draws such splines flat over the `restrict` range,
   matching the prior.
-* `mode="covariance_to_spline"` with `num_decomp_knobs=` promotes a
+* `type="covariance_to_spline"` with `num_decomp_knobs=` promotes a
   covariance to its leading eigenmode splines (the same machinery PROjector
-  uses — see section 9). A mode becomes a knob when its eigenvalue is above
+  uses — see section 10). A mode becomes a knob when its eigenvalue is above
   1e-4 of the largest one, and `num_decomp_knobs=N` keeps only the top N of
   those. Nothing is dropped: every other mode stays in the fit as the
   covariance `<name>_resid_cov` (unless `include_resid_cov="false"`, which
@@ -667,8 +697,8 @@ spline shape while the fit pull stays a symmetric Gaussian (standard
 vertical-morphing practice). Things to get right:
 
 * declaration order is free (sorted by knobval internally), but **knob
-  values must be unique** — duplicates currently produce silently corrupt
-  splines rather than an error;
+  values must be unique** — a duplicate (or non-numeric) knobval is a fatal
+  error when the XML is read;
 * the fit parameter *and* FC throws are bounded by the extreme knob values,
   so a ±1σ-only pair clamps the parameter to [−1, 1] — supply ±2/±3σ
   histograms, or set `restrict=`, if the fit may want to pull further;
@@ -677,9 +707,9 @@ vertical-morphing practice). Things to get right:
   systematic (all events fall out of scope, flat spline);
 * lookups happen on each histogram's own binning; out-of-range events get
   weight 1;
-* the config hash covers the filenames and knob values but **not the
-  histogram contents** — after editing a variation file in place, re-run
-  `process --force`.
+* the config hash covers the filenames, the knob values and (since
+  2026-12-07) the histogram contents, so editing a variation file in place
+  makes PROfit ask for a fresh `process`.
 
 ---
 
@@ -691,18 +721,18 @@ The standard invocation is always
 PROfit -x tutorial.xml -t TUT [GLOBAL OPTIONS] SUBCOMMAND [SUBCOMMAND OPTIONS]
 ```
 
-Run `PROfit --help` for the full list. The subcommands in v2.X:
+Run `PROfit --help` for the full list. The subcommands:
 
 ```
 Subcommands:
   process      PROcess the MC and systematics in root files into binary data for future rapid loading.
   surface      Make a 2D surface scan of two physics parameters, profiling over all others.
-  profile      Make a 1D profiled chi2 for each physics and nuisence parameter.
+  profile      Make a 1D profiled chi2 for each physics and nuisance parameter.
   plot         Make plots of CV, or injected point with error bars and covariance.
   fc           Run Feldman-Cousins for this injected signal
-  fc-adaptive  Adaptive Feldman-Cousins. Sub-modes: build-mesh, init-bank, print-bank, print-mesh, asimov, brazil, brazil-cleanup, merge-mesh, merge-bank.
+  fc-adaptive  Adaptive Feldman-Cousins. Sub-modes (--mode): build-mesh, init-bank, print-bank, print-mesh, asimov, brazil, brazil-cleanup, merge-mesh, merge-bank, merge-brazil.
   global       Just do a single global fit.
-  mcmc         Get bayesian posteriors using MCMC
+  mcmc         Standalone MCMC posteriors. Work in progress and not fully functional yet: not for results.
   protest      Testing ground for rapid quick tests (developer scratch space).
   scale-test   Run timing benchmarks for FillSpectra / metric / fit hot paths.
   proletariat  Stage, tar, and submit grid jobs (section 12).
@@ -765,8 +795,10 @@ cannot currently be combined with `<correlation>` (see the PROjector section).
   `TUT_syst.bin` (the systematics) in the current directory; every later run
   with the same tag loads these instead of touching ROOT files. You almost
   never need to run `process` explicitly.
-- A MurmurHash of the XML is stored inside the binaries. Change the XML and
-  keep the tag, and PROfit refuses to load with a hash-mismatch ERROR — rerun
+- A hash of every XML input that `process` bakes into the caches (files, POT,
+  binning, weights, systematic settings; not `<model>`, priors, correlations
+  or plot labels) is stored inside the binaries. Change one of those and keep
+  the tag, and PROfit refuses to load with a hash-mismatch ERROR — rerun
   `process` (or change the tag). `--force` overrides the check; be careful.
 - `-o/--output v1` is a *secondary* label that goes into every output
   filename (`<tag>_<out>_...`) but does **not** touch the binaries. Use it to
@@ -784,13 +816,13 @@ dataset from the command line:
 
 | Option | What it does |
 |---|---|
-| `-i/--inject dmsq 1 sinsq2thme 0.01` | inject an oscillation signal as truth (**name value pairs** in v2.X, in linear units) |
+| `-i/--inject dmsq 1 sinsq2thme 0.01` | inject an oscillation signal as truth (**name value pairs** since v2, in linear units) |
 | `--inject-data dmsq 1 sinsq2thme 0.01` | reweight *real* data to an oscillation signal using the data's own `<model>` (a `<model>` inside `<data>`, or `<data inherit_model="true">`); errors if the data has no model, and not allowed with `fc`/`fc-adaptive` |
 | `--inject-systs Flux1 1.0 DetSys2 -2.0` | shift spline systematics (in σ) into the fake data |
 | `--inject-cv` / `--inject-systs-cv` | same, but shift the *prediction* CV instead of the data |
 | `--poisson-throw` | Poisson-fluctuate the fake data |
 | `--pseudo-experiment` | full FC-style throw: spline pulls + covariance shift at the toy's own prediction + Poisson stats (combines with `--inject`) |
-| `-d/--data file` | load real data from a separate file/XML (plot subcommand) |
+| `-d/--data file` | load real data from a separate data XML (every subcommand; takes precedence over an embedded `<data>` section) |
 | `--use-fake-data` | ignore any embedded/external data and force MC fake data |
 | `--scale ND 0.5` | scale POT of subchannels matching a pattern |
 | `--seed 405` | fix the RNG seed (default -1 = hardware random) |
@@ -806,7 +838,7 @@ multithreaded runs are statistically equivalent but not byte-identical.
 | `--exclude-systs RPA_CCQE` | use everything except these (MC-stat stays unless its XML name, e.g. `MCStat`, is listed) |
 | `--fix dmsq Flux1` | fix parameters at CV (physics or splines) |
 | `--syst-only` | fix ALL physics parameters (nuisance-only fit) |
-| `--statonly` | drop systematics entirely |
+| `--statonly` | `surface` only: scan a statistics-only surface (no systematics) |
 | `--shapeonly` (alias `--shape-only`) / `--rateonly` | shape-only or single-bin-normalisation analysis. Shape-only: in every collapsed channel (per mode × detector × channel) the *prediction* is rescaled onto the data's integral before the χ² (the data is never touched, so the statistical term is fixed and the χ² is exactly invariant under an overall rate change); that rescale removes the normalisation part of every spline, and the covariance systematics are projected onto shape (the MiniBooNE M_shape) about the current prediction at every evaluation. The systematics themselves stay physical. One dof per channel is lost; `fc`/brazil/`fc-adaptive` inherit the flag. Implies `--area-norm` for plots. Full details: [Appendix D](#appendix-d-shape-only-fits---shapeonly-in-full). |
 | `-c/--chi2 neyman\|pearson\|CNP\|poisson` | χ² metric (default `neyman`; legacy aliases `PROchi`/`PROCNP`/`Poisson`) |
 | `--grad-mode analytic` | gradient strategy: `analytic` (default, alias `exact`) / `central-full` / `one-sided-full` / `central-lin` (Gauss-Newton) / `one-sided-lin` |
@@ -852,8 +884,9 @@ and the global best-fit tables are printed there, which makes checking on
 past runs painless. Fair warning: Info/Debug output from multithreaded scans
 interleaves and can be hard to read.
 
-`-n/--nthread N` parallelizes all fitting code. `-m/--max N` truncates the
-MC event loop (quick tests only).
+`-n/--nthread N` parallelizes all fitting code. `-m/--max` is currently
+unused; to read fewer events for a quick test, set `maxevents=` or
+`partial_load_frac=` on the `<MCFile>`.
 
 A few less common global flags: `--no-xrootd` reads `/pnfs` paths as local
 files instead of rewriting them to XRootD URLs; `--syst-throws N` sets the
@@ -973,11 +1006,12 @@ machinery from section 3.
 
 > **Changed default (v3.0):** `plot` no longer produces the covariance
 > plots (`_PROplot_Covar.pdf` and the ROOT `Covariance/` directory) unless
-> you pass `--with-covar` — that flag alone restores the old output exactly
-> (byte-identical bands in seeded runs). `--no-frac-syst` additionally drops
+> you pass `--with-covar`, which brings them back (the flag does not change
+> the random stream, so seeded bands are the same with or without it).
+> `--no-frac-syst` additionally drops
 > the fractional-systematics PDFs; with *both* the covariance plots off and
 > `--no-frac-syst`, the slow spline→covariance conversion is skipped
-> entirely (a big speedup for spline-heavy configs) and the χ²/ndf labels
+> entirely (a big speedup for spline-heavy configs) and the χ²/nbins labels
 > disappear from the error-band pages. If a downstream script consumes
 > `_PROplot_Covar.pdf` or the `Covariance/` ROOT directory, add
 > `--with-covar` to its plot command.
@@ -1016,8 +1050,8 @@ Outputs (one `Variable_<i>` set per plotted binning of each channel):
 
 ### Injecting a signal
 
-Inject a 1 eV² sterile with sin²2θμe = 0.01 (note the v2.X **name value**
-pair syntax, linear units):
+Inject a 1 eV² sterile with sin²2θμe = 0.01 (note the **name value** pair
+syntax, in use since v2, and linear units):
 
 ```bash
 PROfit -x tutorial.xml -t TUT -o plotinj --seed 405 -i dmsq 1 sinsq2thme 0.01 plot
@@ -1098,32 +1132,35 @@ PDFs are directly comparable by eye.
 # 6. Subcommand `global` — fitting and fitter configuration
 
 `global` performs one full global best fit of all physics + spline parameters
-and draws the post-fit results. Its only subcommand option is
-`--legacy-postfit-error` (also on `profile`), which reverts the post-fit band
+and draws the post-fit results. It has two subcommand options, both also on
+`profile`: `--mcmc-correlations` adds the post-fit correlation matrix with
+physics free (see the outputs below), and `--legacy-postfit-error` reverts the post-fit band
 to the pre-v3.0 recipe — posterior spline throws around the best fit, but
 *prior* (unconstrained) covariance-systematic throws with no center shift (see
 Appendix C.2). Everything else is controlled by the global arguments.
 
 ```bash
 PROfit -x tutorial.xml -t TUT -o glob1 --seed 405 -n 8 \
-    -i dmsq 1 sinsq2thme 0.01 --log glob1.log global
+    -i dmsq 1 sinsq2thme 0.01 --log glob1.log global --mcmc-correlations
 ```
 
 Outputs:
 
-* `TUT_glob1_global_fit.txt` — the best-fit χ² on its first line (`Global best fit: chi2 = …`, at full float precision; with `--lndet` also the ln det part), then every parameter value in a plain-text table
+* `TUT_glob1_global_fit.txt` — the best-fit χ² on its first line (`Global best fit: chi2 = …`, at full float precision; with `--lndet` also the ln det part), then one `name : value` line per parameter (physics by parameter name, in the fit's own units — log10 here; splines by plotname)
+* `TUT_glob1_PROglobal_Harmonic_Scan.pdf` — the harmonic Δm² seed scan run after the fit (see [How the fit actually works](#how-the-fit-actually-works)), with the seeds it found
 * `TUT_glob1_PROglobal_hists.pdf` — pre-fit (blue/gray) vs post-fit (red) spectra + error bands, with a data/fit ratio panel
 * `TUT_glob1_PROglobal_postfit_correlation_matrix_nuisance_only.pdf` — post-fit correlations of the spline nuisances (from the band chain, always made)
 * `TUT_glob1_PROglobal_postfit_band_mcmc_autocorrelation.pdf` — how well the band chain mixed: autocorrelation per spline, pooled over chains; the log gives each spline's autocorrelation time τ and effective sample size (20,000 kept steps / τ — a few hundred is enough for the band; much less means raise `--fit-options MCMC-Iterations`)
 * `TUT_glob1_PROglobal_postfit_correlation_matrix.pdf` — post-fit correlations of every parameter, physics included, plus `_corrmat_mcmc_autocorrelation.pdf` and the `_mcmc_chain` TTree: only with `global --mcmc-correlations`, which runs a second MCMC with physics free (about half the post-fit MCMC time, so off by default)
 * `TUT_glob1_PROglobal_postfit_posteriors.pdf` — post-fit parameter constraints
+* `TUT_glob1_PROglobal_postfit_covariance_pulls.pdf` — the data-constrained pulls of the covariance systematics, which are not fit parameters: per eigenmode of the total covariance, then per bin (Appendix C.4)
 * `TUT_glob1_PROglobal_postfit_pull_distributions.pdf` — histograms of all nuisance pulls, which should look like N(0,1) when the model describes the data (all 0 for this Asimov fit). See [Are the pulls healthy?](#are-the-pulls-healthy-pull-distributions) below.
 * `TUT_glob1_PROglobal.root` — all of the above as ROOT objects
 
 The `global #chi^{2}/ndf` label on the post-fit pages uses
 **ndf = (bins entering the χ²) − (free physics parameters) − (free
 uniform-prior splines) − (one per channel under `--shapeonly`)**; the log
-prints the breakdown. See Appendix D for what each term counts.
+prints the breakdown. See [Appendix E](#appendix-e-counting-degrees-of-freedom-ndf) for what each term counts.
 
 <img src="figures/TUT_glob1_PROglobal_hists.png" width="800"/>
 
@@ -1137,7 +1174,7 @@ prints the breakdown. See Appendix D for what each term counts.
 
 *`TUT_glob1_PROglobal_postfit_posteriors.pdf` (representative pages: CrossSection1, DetSys1, Flux1, FiducialVol_FD) — post-fit parameter constraints, one parameter per page.*
 
-The text output looks like:
+The log prints the same result as:
 
 ```
 ################################################
@@ -1145,13 +1182,14 @@ The text output looks like:
 ################################################
 Global Best Fit chi^2: <...>
 at paramters:
-#Deltam^{2}          :  <log10 value>
-sin^{2}2#theta_{#mue}:  <log10 value>
-Flux1                :  <sigma>
+#Deltam^{2}  : <log10 value> (log) <linear value> (nonlog)
+sin^{2}2#theta_{#mue}  : <log10 value> (log) <linear value> (nonlog)
+Flux1  :  <sigma>
 ...
 ```
 
-Remember the physics values are printed in **log10 space** for this model.
+Remember the physics values in `_global_fit.txt` are in **log10 space** for
+this model; the log gives the linear value too.
 
 ### Where the time goes
 
@@ -1182,6 +1220,12 @@ Every fit in PROfit is a three-stage pipeline:
    `n_swarm_iterations`): the best hypercube points explore globally.
 3. **L-BFGS-B local fits** (`n_localfit`): full gradient-based minimizations
    from the best swarm point and each seed point; best result wins.
+
+The global fit and the profile scans also refine one **background-only**
+start (physics held at the model defaults, i.e. no oscillation here, with the
+nuisances fitted) and keep it as a candidate, so the null hypothesis is never
+missed; `--fit-options use_bkg_seed 0` (or `--scan-fit-options use_bkg_seed 0`
+for scans) turns it off.
 
 The default `grad-*` presets (below) rebalance this pipeline around the
 analytic gradient: the Latin hypercube samples **physics parameters only**
@@ -1303,8 +1347,13 @@ warns and the normal descent is used.
 ```bash
 PROfit -x tutorial.xml -t TUT -o globcnp --seed 405 -n 8 -c CNP global
 PROfit -x tutorial.xml -t TUT -o globpea --seed 405 -n 8 -c pearson global
-PROfit -x tutorial.xml -t TUT -o globpoi --seed 405 -n 8 -c poisson global
+PROfit -x tutorial.xml -t TUT -o globpoi --seed 405 -n 8 -c poisson \
+    --exclude-systs MCStat RPA_CCQE NormCCMEC CoulombCCQE MaCCRES MvCCRES global
 ```
+
+The `poisson` run has to drop this config's MC-stat and five covariance
+systematics, because a Poisson likelihood has no covariance term to put them in
+(see below).
 
 `neyman` (the default; class `PROchi`) is the classic Neyman χ² — the
 statistical variance of each bin is the *observed data* count (zero-data
@@ -1322,7 +1371,8 @@ term, so it is a fatal error to run it with any covariance-type systematic
 PROjector every covariance must be promoted (`--projector-knobs -1`, no
 `--projector-keep-cov`); modes too small to be knobs stay as
 `PROjector_cov_resid_cov`, which `poisson` refuses as well, so the pre-fit
-needs `--projector-drop-residual` (the log states the variance it drops). The legacy
+needs `--projector-drop-residual` (the log states the variance it drops); the
+MC-stat covariance is never promoted, so it still needs `--exclude-systs`. The legacy
 spellings `PROchi`, `PROCNP`, and `Poisson` still work as deprecated
 aliases (mapping to `neyman`/`CNP`/`poisson` with a one-time warning).
 All four have the closed-form analytic gradient (and the `grad-*` preset
@@ -1371,8 +1421,8 @@ PROfit -x tutorial.xml -t TUT -o globfr --seed 405 -n 8 --fixed-cov --cov-refere
   reference keeps χ² and Δχ² readable; it is a constant, so fits and Δχ² are
   unchanged by the choice of reference. The global-fit log and the first line
   of `_global_fit.txt` report how much of the best-fit χ² is the ln det part.
-  The analytic gradient includes tr(M⁻¹ ∂M/∂θ) in closed form for neyman and
-  pearson, shape-only included. The linearised gradient modes would drop it
+  The analytic gradient includes tr(M⁻¹ ∂M/∂θ) in closed form for neyman,
+  pearson and CNP, shape-only included. The linearised gradient modes would drop it
   (it does not vanish at the minimum), so with `--lndet` they run as their
   full finite-difference versions instead. With `--fixed-cov` ln det M is a
   constant and `--lndet` adds nothing (a warning says so). On Asimov data it
@@ -1405,8 +1455,9 @@ its own reference). `fc` records them in its `fc_meta` and `--reuse` refuses a
 mismatch, and a PROjector constraint records them too. Two things stay
 physical on purpose. Toy data are still generated with the covariance at the
 toy's truth. The post-fit error bands still condition on the dynamic
-covariance at the best fit. `poisson` has no covariance matrix, so the options
-are refused with it.
+covariance at the best fit. `poisson` has no covariance matrix, so it refuses
+`--lndet` and `--fixed-cov`, and ignores `--cov-reference[-file]` with a
+warning.
 
 ### Are the pulls healthy? Pull distributions
 
@@ -1523,6 +1574,8 @@ ch.Draw("pull", "used && category==1");   // page-1 pulls of every toy
 Usage: PROfit profile [OPTIONS]
 Options:
   --mcmc-prefit        Use MCMC to sample the systematic priors for the pre-fit error band.
+  --mcmc-correlations  Also run the post-fit MCMC with physics free (correlation matrix, _mcmc_chain TTree).
+  --legacy-postfit-error  Pre-v3.0 post-fit band (prior covariance throws, no centre shift; not statistically correct).
   --probe              Use PRObe adaptive importance sampling instead of the legacy 18-uniform scan.
   --probe-chunks INT   With --probe, split each physics scan into N parallel chunks.
   --profile-timing     Emit a scan-timing summary (diagnostic).
@@ -1548,7 +1601,9 @@ Outputs:
 * `TUT_prof1_PROfile_1sigma.pdf` (+ `_1sigma_detailed.pdf`) — post-fit ±1σ summary for all nuisance parameters at a glance (red star = injected truth, blue = global best fit, black = the per-profile minima on the scan grid)
 * `TUT_prof1_PROfile_hists.pdf` — pre-fit vs post-fit spectra (same as global's)
 * `TUT_prof1_PROfile_postfit_correlation_matrix_nuisance_only.pdf`, `_postfit_posteriors.pdf`, `_postfit_pull_distributions.pdf` (as for `global`, incl. `_postfit_correlation_matrix.pdf` with `profile --mcmc-correlations`; redrawn at the new minimum if the scan finds a lower one)
+* `TUT_prof1_PROfile_vertical_xmlorder.pdf` / `_vertical_pullordered.pdf` — compact vertical pull plots of the splines (XML order / sorted by |pull|), with the profile Δχ²=1 errors; `TUT_prof1_PROfile_1sigmaMCMC.pdf` — the same ±1σ summary from the post-fit MCMC
 * `TUT_prof1_PROfile.root` — every profile as a TGraph, plus the 1σ summary
+* `TUT_prof1_PROfile_points.txt` — every scan point as text (`param_index param_type param_name fixed_value delta_chi2 chi_post`)
 * `TUT_prof1_global_fit.txt` — the global best fit table
 
 <img src="figures/TUT_prof1_PROfile.png" width="700"/>
@@ -1557,7 +1612,7 @@ Outputs:
 
 <img src="figures/TUT_prof1_PROfile_1sigma.png" width="800"/>
 
-*`TUT_prof1_PROfile_1sigma.pdf` — ±1σ nuisance summary; star = injected, black = best fit.*
+*`TUT_prof1_PROfile_1sigma.pdf` — ±1σ nuisance summary; red star = injected, blue = global best fit, black = per-profile minimum.*
 
 <img src="figures/TUT_prof1_PROfile_hists.png" width="800"/>
 
@@ -1619,7 +1674,7 @@ PROfit -x tutorial.xml -t TUT -o profso --seed 405 -n 8 --syst-only profile --pr
 
 `surface` maps Δχ² over a 2D grid of two physics parameters, profiling over
 everything else at each point. Contours at Wilks-theorem critical values
-(Δχ²=2.30/5.99/... for 2 dof) give your confidence regions — see section 8
+(Δχ²=2.30/5.99/... for 2 dof) give your confidence regions — see section 9
 for when Wilks isn't good enough.
 
 Selected options (run `PROfit ... surface --help` for all):
@@ -1631,6 +1686,7 @@ Selected options (run `PROfit ... surface --help` for all):
 --logx/--linx --logy/--liny   Axis scaling (default log)
 --xlabel --ylabel         Axis labels
 --brazil-band             1000 stats+systs throws → median ±1σ/±2σ sensitivity bands
+  --n-brazil-throws INT [1000]  Number of throws
   --stat-throws / --single-throw / --only-throw / --from-many
 --curve-mode FLOAT ...    1D PROcurve from param A to param B
 --surface-amr             Adaptive mesh refinement instead of the dense grid
@@ -1640,8 +1696,10 @@ Selected options (run `PROfit ... surface --help` for all):
   --amr-levels-chi2 ...   Target Delta-chi^2 contours (default 5.99)
 ```
 
-**For the `SBL_2flav_nueapp` model you must set the axes** — the built-in defaults are
-for the νμ-disappearance model:
+**For the `SBL_2flav_nueapp` model, set the axes explicitly** — the built-in default
+`--xvar sinsq2thmm` is the νμ-disappearance parameter. An unmatched *default* falls
+back to parameter 1 (x) / 0 (y) with a warning; an axis you name that does not
+exist is fatal:
 
 ```bash
 AXES="--xvar sinsq2thme --yvar dmsq --xlo 1e-4 --xhi 1 --ylo 1e-2 --yhi 1e2"
@@ -1658,15 +1716,16 @@ This is 900 profiled fits, so it's the first genuinely slow thing in the
 tutorial — grid size and thread count are your levers. Outputs:
 
 * `TUT_surf1_surface.txt` — plain-text grid. The header records the grid
-  dimensions, the `Fixed indices` (which parameter-vector entries are the y
-  and x axes), and the full parameter order; then one row per grid point:
-  `xval yval chi2 p0 p1 ...` with the best fit of **every** parameter at that
+  dimensions, the `Fixed indices` (which parameter-vector entries are the x
+  and y axes), and the full parameter order; then one row per grid point:
+  `xval yval chi2 p0 p1 ...`, where `chi2` is the Δχ² and `p0 p1 ...` the best fit of **every** parameter at that
   point. Everything needed to reconstruct the surface externally.
-* `TUT_surf1_surf.root` — the Δχ² TH2D plus a `BestFitTree` whose
+* `TUT_surf1_surf.root` — the Δχ² TH2D `surf` plus a TTree `tree` (title
+  `BestFitTree`; branches `chi2` = Δχ², `xbin`, `ybin`, `best_fit`) whose
   `map<string,float>` branch holds the per-point best fits (heads-up:
   `TTree::Draw` on such split-object leaves returns garbage — read the branch
   objects properly)
-* `TUT_surf1_surface.pdf` — a quick-look contour plot
+* `TUT_surf1_surface.pdf` — a quick-look colour map of the Δχ²
 * `TUT_surf1_global_fit.txt` — the global best fit
 
 <img src="figures/TUT_surf1_surface.png" width="600"/>
@@ -1687,9 +1746,9 @@ PROfit -x tutorial.xml -t TUT -o surfnoflux --seed 405 -n 8 --exclude-systs Flux
 
 ### PROcurve: watching the pulls along a 1D path
 
-`--curve-mode param1start param2start param1end param2end` (values in the axes' native — here log10 — space)
+`--curve-mode ystart xstart yend xend` (each pair is (y-axis value, x-axis value), in each parameter's own fit units — log10 for both here)
 replaces the 2D scan with a 1D walk from point A to point B across the
-(param1, param2) plane, fitting the nuisances at each step and plotting how every pull
+(x, y) plane, fitting the nuisances at each step and plotting how every pull
 evolves along the path. It's the quickest way to see *which* systematics
 bend to absorb an oscillation signal as you approach it. `-g` sets the
 number of points on the path.
@@ -1718,8 +1777,9 @@ PROfit -x tutorial.xml -t TUT -o surfamr --seed 405 -n 8 --log surfamr.log \
 Effective resolution along the contour is `amr_initial × 2^amr_levels`
 (here 80×80) for roughly the cost of the coarse grid plus a band around the
 contours — typically a **6-8× wall-time win** at equivalent contour quality.
-The scan writes `TUT_surfamr_surface_amr.txt` (same column format, one row
-per evaluated mesh point) alongside the usual `_surf.root` / `_surface.pdf`,
+The scan writes `TUT_surfamr_surface_amr.txt` (columns `x_phys y_phys
+delta_chi2 chi2_abs`, one row per evaluated mesh point, after `# total_fits` and
+`# delta_chi2 baseline` header lines) alongside the usual `_surf.root` / `_surface.pdf`,
 plus a `TUT_surfamr_amr_mesh.pdf` mesh diagnostic.
 
 Δχ² is measured from the global best fit that `surface` runs first, exactly as
@@ -1740,20 +1800,28 @@ target Δχ² contours (overlaid curves), with per-level fit counts. Here the
 
 ### Brazil bands
 
-`--brazil-band` repeats the sensitivity estimate over 1000 statistical +
-systematic throws of the data and draws the median and ±1σ/±2σ envelope of
-the resulting contours — the classic sensitivity band. This is ~1000× the
-cost of one surface, so use AMR, threads, and patience (or `--stat-throws`
-for stat-only bands, `--single-throw` to test the machinery, and
-`--from-many file1 file2 ...` to merge throw files from separate jobs run in
-parallel on a cluster).
+`--brazil-band` repeats the sensitivity estimate over `--n-brazil-throws`
+(default 1000) statistical + systematic throws of the data — the raw
+material of the classic sensitivity band. Each throw is its own global fit
+plus a **dense `-g` grid** (default 40×40), even with `--surface-amr`, which
+only applies to the nominal surface; so the cost is the number of throws ×
+one dense surface, and threads, a modest `-g`, and patience are your levers
+(`--stat-throws` gives Poisson-only throws about the CV). To spread the
+throws over cluster jobs, run each job with `--brazil-band --single-throw
+--only-throw` and its own `--seed` and `-o`, then merge with `--brazil-band
+--from-many job1_surf.root job2_surf.root ...` (same `-g` and axes; it reads
+`brazil_throw_surf_0` from each file, and `--only-throw` skips recomputing the
+nominal surface).
 
 ```bash
 PROfit -x tutorial.xml -t TUT -o surfbrz --seed 405 -n 16 --log surfbrz.log \
     surface $AXES --surface-amr --amr-initial 10 --amr-levels 2 --brazil-band
 ```
 
-This command does not make a Brazil band itself, but outputs information that could be used to make a Brazil band externally.
+This command does not draw a Brazil band itself; it writes what you need to
+draw one externally into `TUT_surfbrz_surf.root`: one Δχ² TH2D per throw
+(`brazil_throw_surf_<i>`) and the per-cell 2.3/15.9/50/84.1/97.7% quantiles
+of the throws as the TH2Ds `surf02`, `surf16`, `surf50`, `surf84`, `surf98`.
 
 
 ### A note on models: parameterize in the variable you plot
@@ -1818,6 +1886,7 @@ fraction of universes with a larger χ². The tested point is one you chose
 beforehand: no oscillation unless `-i` or `--fc-point` says otherwise. If you
 set it to the data's own best fit the p-value comes out too high, by roughly
 the number of physics parameters in χ², because the universes are not refitted.
+`--gof` cannot be combined with `--pval` or `--profile-params`.
 
 ```bash
 PROfit -x tutorial.xml -t TUT -o fc1 --seed 405 -n 8 \
@@ -1825,10 +1894,15 @@ PROfit -x tutorial.xml -t TUT -o fc1 --seed 405 -n 8 \
 ```
 
 Output is `TUT_fc1_FC.root` containing a TTree with, per universe, the two
-χ² values and the best-fit parameters — from which you extract the
+χ² values and the best-fit parameters (the same table is written as
+`TUT_fc1_FC.csv`) — from which you extract the
 90%/95% quantiles and compare to the Wilks values — plus an `fc_meta` tree
 (also written as `TUT_fc1_FC_meta.txt`) recording the tested point, fixed and
-profiled parameters, metric, model, config hash, seed and throw mode. This is the honest but
+profiled parameters, metric, model, config hash, seed and throw mode.
+With `--fixed-cov`, `fc` holds M at the run-wide covariance reference
+(`--cov-reference[-file]`, no oscillation by default), not at each tested
+point: a valid FC test, since toys and data are treated alike, but a choice of
+statistic (see `docs/fc_fixed_cov_reference.tex`). This is the honest but
 brute-force approach: to calibrate a whole *contour* you would repeat it at
 every grid point, which is exactly what `fc-adaptive` automates.
 
@@ -1841,10 +1915,14 @@ empirical p-value calculation — no universes are thrown, so a `--gof`/
 minutes instead of days. Rules of the road:
 
 * the file's `fc_meta` must match this run's tested point, fixed and
-  profiled parameters, toy truth, χ² metric, model and config hash, or the
-  run refuses (`--force` overrides). Files written before `fc_meta` existed
-  are accepted with a warning — for those the match is on you. The
-  systematic selection is not recorded: keep it the same;
+  profiled parameters, toy truth, `--shapeonly`, `--lndet`/`--fixed-cov` and
+  their reference, physics priors, statistical-overlap fingerprint, χ² metric,
+  model and config hash, or the run refuses (`--force` overrides); a
+  different spline-prior throw scheme (`prior_throw`) only warns. Files
+  written before `fc_meta` existed are accepted with a warning — for those
+  the match is on you. The systematic selection is not recorded and the
+  PROfit version is not checked: keep the selection the same, and regenerate
+  files thrown by a PROfit with since-fixed bugs (they load silently);
 * `-u/--universes` is ignored under `--reuse` (the sample size is the file's
   entry count; there is no top-up mechanism);
 * the reused FC.root and its CSV are left untouched (only fresh throws are
@@ -1872,9 +1950,11 @@ init-bank   →  <tag>_<out>_bank.bin      (pseudo-experiment bank: PEs per meta
 print-bank  →  summary PDFs               (bank occupancy diagnostics)
 print-mesh  →  mesh PDFs                  (<tag>_mesh.bin, or any mesh files via --merge-input)
 asimov      →  FC contour + verdict PDFs  (classify the Asimov data against the bank)
-brazil      →  Brazil-band PDFs           (throw pseudo-data, classify each against the bank)
+brazil      →  Brazil-band PDFs + <tag>_<out>_brazil.bin  (throw pseudo-data, classify each against
+                                          the bank; re-running on the same bank APPENDS throws)
 merge-mesh  →  <tag>_<out>_mesh.bin       (union-merge mesh binaries from separate runs)
 merge-bank  →  <tag>_<out>_bank.bin       (harvest PEs from separate bank binaries onto that mesh)
+merge-brazil → <tag>_<out>_brazil.bin     (union brazil archives thrown against this bank; no fits)
 brazil-cleanup → <tag>_<out>_cleanup_mesh.bin  (mesh densified at the Brazil ±2σ contours; no fits)
 ```
 
@@ -1891,10 +1971,15 @@ PROfit -x tutorial.xml -t TUT -o afc --seed 405 -n 8 $AFC --mode init-bank --n-p
 # Stage 3: inspect
 PROfit -x tutorial.xml -t TUT -o afc --seed 405 -n 8 $AFC --mode print-bank
 # Stage 4: FC-corrected Asimov contour
-PROfit -x tutorial.xml -t TUT -o afc --seed 405 -n 8 $AFC --mode asimov
+PROfit -x tutorial.xml -t TUT -o afc --seed 405 -n 8 $AFC --mode asimov --n-pe-min 25
 # Stage 5: FC-corrected Brazil band
-PROfit -x tutorial.xml -t TUT -o afc --seed 405 -n 8 $AFC --mode brazil --n-brazil-throws 50
+PROfit -x tutorial.xml -t TUT -o afc --seed 405 -n 8 $AFC --mode brazil --n-pe-min 25 --n-brazil-throws 50
 ```
+
+In the classifying modes (`asimov`, `brazil`, `merge-brazil`) `--n-pe-min` is
+the decidability floor: a cell is classified only if it holds at least
+max(10, `--n-pe-min`) PEs (default 50), so pass the value the bank was built
+with, or the level-0 cells (25 PEs here) come out undecidable.
 
 Key knobs: `--p-thresh` (fraction of prepass throws that must refine a cell
 for it to enter the meta-mesh), `--baseline-level` (levels always kept),
@@ -1946,16 +2031,17 @@ the log says so. Per toy, `cbest_<z>` records where the constrained fit put z.
 The adaptive pipeline takes the same flag, and every stage must get it:
 
 ```bash
-AFC="fc-adaptive --xvar sinsq2thmue --yvar dmsq --xlo 1e-4 --xhi 0.3 --profile-params xi"
+PAFC="fc-adaptive --xvar sinsq2thmue --yvar dmsq --xlo 1e-4 --xhi 0.3 --profile-params xi"
 for m in build-mesh init-bank asimov brazil; do
-  PROfit -x tutorial_3p1.xml -t T3 -o pafc --seed 405 -n 8 --use-fake-data $AFC --mode $m
+  PROfit -x tutorial_3p1.xml -t T3 -o pafc --seed 405 -n 8 --use-fake-data $PAFC --mode $m
 done
 ```
 
 What changes with a profile bank:
 
 * `init-bank` first fits the dataset at every cell (`<tag>_bank_truth_<z>.pdf`
-  maps ẑ) and throws that cell's toys there. The bank is therefore tied to
+  maps ẑ; `asimov` maps its own dataset's ẑ in `<tag>_asimov_zhat_<z>.pdf`)
+  and throws that cell's toys there. The bank is therefore tied to
   **one dataset**: `asimov` refuses data whose fingerprint differs from the
   bank's (`--force` overrides), and the real data needs a bank of its own,
   built with the real-data options.
@@ -2011,7 +2097,7 @@ PROfit -x tutorial.xml -t TUT -o merged --seed 405 -n 8 $AFC \
 1. **Grid / cluster PE production.** Build the mesh once, ship it to N jobs,
    run `init-bank` in each job under its own `-o` tag **with a distinct
    `--seed`**, copy the banks back, and merge (the shipping half is what
-   the [`proletariat` subcommand](#10-proletariat--grid-submission-proletariat)
+   the [`proletariat` subcommand](#11-proletariat--grid-submission-proletariat)
    automates):
 
    ```bash
@@ -2053,8 +2139,12 @@ PROfit -x tutorial.xml -t TUT -o merged --seed 405 -n 8 $AFC \
   verify that inputs used the same XML, χ² metric (`-c`), `--preset`, and
   `--grad-mode`. Mixing those pools different Δχ² distributions — that
   discipline is on you.
-* The brazil archive (`_brazil.bin`) is *not* merged: throws are cheap
-  relative to banks and are simply re-thrown against the merged bank.
+* Brazil throws are per-cell Δχ² vectors tied to one mesh, so after a mesh
+  merge they are simply re-thrown against the merged bank (throws are cheap
+  relative to banks). Throws from separate `brazil` runs against the *same*
+  bank can be pooled with `--mode merge-brazil --merge-input ...` (no fits;
+  list the tag's own `_brazil.bin` among the inputs to keep its throws, and
+  use distinct seeds — bitwise-identical throws are dropped).
 
 ### Sharpening the band edges: `brazil-cleanup`
 
@@ -2072,7 +2162,7 @@ runs in seconds**), rasterizes the requested quantile curves
 curves come from the brazil ROOT artifact itself, the refined region is
 *by construction* the same contours the band PDF drew — run it on the
 `_brazil.root` from the same brazil invocation as the band you are looking
-at. It shares the finest grid with the original mesh by construction,
+at, with the same `--cl` (the curves are looked up by CL). It shares the finest grid with the original mesh by construction,
 so it union-merges with it:
 
 ```bash
@@ -2087,7 +2177,7 @@ PROfit -x tutorial.xml -t TUT -o afc2 --seed 405 -n 8 $AFC \
 PROfit -x tutorial.xml -t TUT -o afc2 --seed 406 -n 8 $AFC \
     --mode init-bank --n-pe-min 25 --n-pe-max 400
 PROfit -x tutorial.xml -t TUT -o afc2 --seed 405 -n 8 $AFC \
-    --mode brazil --n-brazil-throws 50
+    --mode brazil --n-pe-min 25 --n-brazil-throws 50
 ```
 
 Every PE from the original bank survives wherever the cell footprint is
@@ -2096,9 +2186,7 @@ top-up only pays for the new fine cells. Iterate if the edges are still
 coarse. To eyeball any mesh along the way (the cleanup mesh, the merged
 mesh, ...): `--mode print-mesh --merge-input TUT_afc_cleanup_mesh.bin`
 renders each given file as `<same name>.pdf`; with no `--merge-input` it
-plots the current tag's `_mesh.bin`. A decided cell sitting inside the band whose neighbour is
-*undecidable* is also refined — that is exactly where the contour runs off
-into unsampled territory, and the top-up is what makes it decidable.
+plots the current tag's `_mesh.bin`.
 
 Outputs along the way:
 
@@ -2145,9 +2233,10 @@ PROfit -x tutorial.xml -t TUT -o pj --seed 405 -n 8 \
 
 What happens: every subchannel matching `_ND_` (unanchored regex — substrings work — and matches must
 cover **whole channels** — χ² lives in collapsed space) is selected; all
-covariance-type systematics are *promoted* to their eigenmode splines so the
-fit has explicit parameters for them (`--projector-knobs N` limits to the top
-N modes; the default -1 promotes every mode above 1e-4 of the largest.
+covariance-type systematics except MC-stat are summed into one `PROjector_cov`
+matrix and *promoted* to its eigenmode splines (`PROjector_cov_decomp_knob_<i>`)
+so the fit has explicit parameters for them (`--projector-knobs N` limits to
+the top N modes of that sum; the default -1 promotes every mode above 1e-4 of the largest.
 Whatever is not promoted stays in the fit as a residual covariance, so no
 variance is lost);
 physics is fixed at CV; and the fit's posterior — best-fit point θ̂ plus the
@@ -2156,9 +2245,9 @@ the constraint file.
 
 Useful stage-1 options:
 
-* `--projector-knobs 20` — promote only the leading 20 eigenmodes per covariance (remainder stays as a residual covariance)
-* `--projector-drop-residual` — drop the modes that are not promoted instead of keeping them as a residual covariance (needed for `-c poisson`; the log states how much variance is dropped)
-* `--projector-keep-cov MCStat DetSys...` — covariances to *not* promote (e.g. detector-local systematics with no ND/FD correlation; MC-stat is never promoted)
+* `--projector-knobs 20` — promote only the leading 20 eigenmodes of the summed covariance (remainder stays as a residual covariance)
+* `--projector-drop-residual` — drop the modes that are not promoted instead of keeping them as a residual covariance (needed for `-c poisson`, together with `--exclude-systs MCStat` since MC-stat is never promoted; the log states how much variance is dropped)
+* `--projector-keep-cov RPA_CCQE ...` — covariances to *not* promote (e.g. detector-local systematics with no ND/FD correlation; MC-stat is never promoted)
 * `--projector-float-physics` — float physics in the pre-fit; the saved posterior is then the physics-marginalized nuisance covariance
 
 ### Stage 2: the projected fit
@@ -2182,7 +2271,7 @@ PROfit -x tutorial.xml -t TUT -o pjsurf --seed 405 -n 8 \
 Stage 2 re-derives the identical eigenmode promotion (name-checked against
 the constraint file), masks the pre-fit channels OUT of the χ² (active-bins
 mask + zeroed data), and installs (θ̂, Σ) as a fully correlated Gaussian prior
-on the promoted spline parameters.
+on every nuisance parameter — the promoted knobs and the XML splines alike.
 
 <img src="figures/TUT_pjprof_PROfile_1sigma.png" width="800"/>
 
@@ -2195,12 +2284,13 @@ on the promoted spline parameters.
 ### Rules and closure checks
 
 * **Same XML, same binaries, same systematic selection in both stages** —
-  hash-enforced; the constraint file also records the χ² metric (`-c`) and
-  refuses a mismatch.
+  hash-enforced; the constraint file also records the χ² metric (`-c`),
+  `--shapeonly` and `--lndet`/`--fixed-cov`, and refuses a mismatch.
 * A constraint file stores the posterior of the eigenmode knobs as the pre-fit
-  defined them. Files written before 2026-12-03 used a different definition
-  (which modes become knobs, and their signs) and are refused: re-run the
-  pre-fit.
+  defined them. Files written before 2026-12-03 that contain eigenmode knobs
+  (`_decomp_knob_` parameters) used a different definition (which modes
+  become knobs, and their signs) and are refused (`--force` overrides): re-run
+  the pre-fit.
 * The pattern must cover whole channels: `--projector-prefit fullosc` (one
   subchannel) or `nu_` (everything) are refused loudly. Detector patterns
   like `"_ND_"` are the intended use.
@@ -2354,7 +2444,7 @@ Two built-in checks:
 Everything above runs on one machine. For the artifacts that are genuinely
 expensive at scale — FC PE banks above all — the workflow is: ship PROfit and
 its inputs to N FermiGrid jobs, run a worker script in each, copy the outputs
-back, and merge (section 8). The shipping half used to be a hand-maintained
+back, and merge (section 9). The shipping half used to be a hand-maintained
 shell script (`grid/maketar_submit_v2.4.sh`, now deprecated); it is now the
 `proletariat` subcommand, implemented by the `PROletariat` class
 (`inc/PROletariat.h`).
@@ -2425,9 +2515,13 @@ Automatically, if present in the current directory (missing = an INFO line,
 not an error):
 
 * `<tag>_prop.bin` and `<tag>_syst.bin` — the binary caches, so workers skip
-  the expensive `process` step;
+  the expensive `process` step; also `<tag>_data.bin` and the statistical-overlap
+  caches `<tag>_overlap_mc.bin` / `<tag>_overlap_data.bin`;
 * `<tag>_<output>_mesh.bin` and `<tag>_<output>_bank.bin` — AFC artifacts
   matching your `-t`/`-o` tags, for `init-bank` grid production.
+
+Anything else a job reads (a PROjector constraint, a `--cov-reference-file`)
+must be added with `--input`.
 
 The tarball layout is flat (`grid_dir/<basename>`), so two inputs with the
 same basename from different directories are refused loudly rather than
@@ -2452,7 +2546,7 @@ the reference implementation and worth reading in full (the older
   `SEED=$(( (CLUSTER % 1000000) * 1000 + PROCESS ))` and
   `-o fc_${CLUSTER}_$((PROCESS+1))`, and run with `-n 1`. Colliding seeds
   are not just statistically dubious: with `-n 1` the duplicate jobs are
-  bitwise identical, merge-bank silently dedupes their PEs (section 8), and
+  bitwise identical, merge-bank silently dedupes their PEs (section 9), and
   the CPU is wasted; colliding `-o` tags additionally give different
   campaigns identical output *filenames*, which then can't share a
   directory at `--merge-input` time;
@@ -2488,7 +2582,7 @@ held jobs with a memory/lifetime grace margin. The submission also pins
 ### End-to-end: a grid FC bank campaign
 
 ```bash
-# 1. build the mesh locally (section 8)
+# 1. build the mesh locally (section 9)
 PROfit -x tutorial.xml -t TUT -o grid --seed 405 -n 8 $AFC --mode build-mesh
 
 # 2. ship it: TUT_prop.bin, TUT_syst.bin and TUT_grid_mesh.bin are picked up
@@ -2498,25 +2592,31 @@ PROfit -x tutorial.xml -t TUT -o grid proletariat \
 
 # 3. ...wait; fetch outputs from /pnfs to a local dir...
 
-# 4. merge and continue exactly as in section 8
+# 4. merge and continue exactly as in section 9
 PROfit -x tutorial.xml -t TUT -o merged $AFC --mode merge-mesh --merge-input 'TUT_fc_*_mesh.bin'
 PROfit -x tutorial.xml -t TUT -o merged $AFC --mode merge-bank --merge-input 'TUT_fc_*_bank.bin'
 ```
+
+The reference worker script hard-codes its own run: `XML=` (the ICARUS
+tutorial XML), `-t GRID`, `--cl 90`, `--n-pe-min "$NTHROWS"` (1) and no axis
+options. For this campaign edit a copy to use `tutorial.xml`, `-t TUT` (so it
+finds the shipped `TUT_prop.bin`/`TUT_syst.bin`) and the `$AFC` options; its
+outputs are then the `TUT_fc_<cluster>_<i>_*` files globbed above.
 
 ### Rules and gotchas
 
 * **Run it where your artifacts live.** Auto-bundling searches the *current
   directory* for `<tag>_prop.bin` etc.; the tarball also lands there. Anything
   elsewhere needs an explicit `--input path/to/file`.
-* **The tarball is big.** The PROfit binary alone is ~250 MB; with the syst
-  cache a typical tarball is 300–400 MB. The size is logged before
+* **The tarball is big.** The PROfit binary alone is ~560 MB (it carries
+  debug info), and the tarball is that plus your caches. The size is logged before
   submission — jobsub's dropbox handles it, but don't be surprised.
 * Submission needs a working **jobsub client** (a GPVM, valid token/proxy).
   Everything up to and including `--dry-run` works anywhere.
 * **Seeds are your job.** `proletariat` submits N identical scripts; the
   worker script must diversify `--seed`/`-o` from `$PROCESS` **and**
   `$CLUSTER` — `$PROCESS` alone repeats across submissions. Identical
-  seeds silently dedupe at merge-bank time (section 8).
+  seeds silently dedupe at merge-bank time (section 9).
 * **Match the image to the script.** A worker script that only knows UPS
   (`setup <prod>`) dies during environment setup under the default AL9
   image, and a Spack-only script dies under `--sl7`. The reference script
@@ -2537,8 +2637,10 @@ docs/tutorials/make_tutorial_plots.sh
 RUN_EXPENSIVE=1 docs/tutorials/make_tutorial_plots.sh
 ```
 
-The script localizes the XML, processes once, and runs every command shown
-above with fixed seeds. Outputs land in `docs/tutorials/tutorial_run/` (set
+The script localizes the XML, processes once, and runs the commands behind
+the figures with fixed seeds — not every variant shown above (profile FC, the
+merge and `brazil-cleanup` recipes and the grid campaign, for example, are
+left out). Outputs land in `docs/tutorials/tutorial_run/` (set
 `TUTORIAL_OUTDIR` to change). See the script header for the environment
 overrides (`PROFIT_BIN`, `PROFIT_TEST_MCDIR`, `NTHREADS`, `SEED`).
 
@@ -2553,8 +2655,7 @@ It needs `pdftoppm` (poppler-utils) and `montage` (ImageMagick), picks the
 relevant page of each multi-page PDF (e.g. the collapsed correlation page of
 `_Covar.pdf`), tiles the per-(detector × channel) pages into 2×2 montages,
 and skips any PDF not yet generated — so after running the missing heavy
-steps you can re-run it and just uncomment the corresponding `<img>` tags in
-the remaining placeholders. Commit `figures/`, not `tutorial_run/` (which
+steps you can simply re-run it. Commit `figures/`, not `tutorial_run/` (which
 holds ~GB binaries).
 
 ---
@@ -2622,8 +2723,9 @@ A few conventions apply to all models:
   unphysical parameter combinations (e.g. 3+1 unitarity) during the fit.
 * All oscillation models need the `<parameter name="L/E" .../>` entry in the
   model block pointing at the true-L/E variable (exceptions: `numudisTEST`
-  takes `name="L"` + `name="E"`, the LBL models take {L,E}, E+`baseline=`,
-  or — vacuum only — a signed L/E, and `template` takes none; see below).
+  and the visible-decay models take `name="L"` + `name="E"`, the LBL models
+  take {L,E}, E+`baseline=`, or — vacuum only — a signed L/E, and `template`
+  takes none; see below).
   For the LBL models negative E (or L/E) marks an antineutrino event.
 
 ### `null` *(legacy: `nullmodel`)*
@@ -2690,8 +2792,9 @@ fullosc component (rule 2), and disappear the intrinsic νe (rule 3).
 
 ### `SBL_3+1_angles` *(legacy: `3+1_angles`)* — 3+1 in mixing angles
 
-Same physics and rules (0–3) as `SBL_3+1_Usq`, re-parameterized in angles, with
-the unitarity constraint.
+Same physics and rules (0–3) as `SBL_3+1_Usq`, re-parameterized in angles.
+Any pair of angles is unitary (|Ue4|² + |Uμ4|² ≤ 1 automatically), so no
+constraint is applied.
 
 > ⚠️ **Results from before August 2026 are invalid for this model.** Its
 > P(νμ→νμ) was missing the factor 4 in sin²2θμμ = 4|Uμ4|²(1−|Uμ4|²), so any
@@ -2727,7 +2830,8 @@ point (see the surface-section note on parameterizations).
 | 2 | `sinsqth24` | log10 | 0 – ~1 | 10⁻⁸ |
 
 **`SBL_3+1_sinsq2thmumu`** — sin²2θμμ-focused; `sB` is the ratio
-sin²2θμe / sin²2θμμ (= |Ue4|² / (1−|Uμ4|²)). Unitarity constraint enforced.
+sin²2θμe / sin²2θμμ (= |Ue4|² / (1−|Uμ4|²)). Unitarity constraint
+|Ue4|² + |Uμ4|² < 0.999 enforced.
 
 | # | name | fit space | bounds | default |
 |---|---|---|---|---|
@@ -2738,7 +2842,7 @@ sin²2θμe / sin²2θμμ (= |Ue4|² / (1−|Uμ4|²)). Unitarity constraint en
 **`SBL_3+1_sinsq2thmue`** — sin²2θμe-focused (the one to use for direct appearance
 contours); `xi` is the log geometric ratio ξ = ½·log(|Ue4|²/|Uμ4|²)
 (ξ = 0 ⇒ equal mixing, ξ > 0 ⇒ electron-dominated). Unitarity constraint
-√(sin²2θμe)·cosh(ξ) < 1.
+√(sin²2θμe)·cosh(ξ) < 0.999.
 
 | # | name | fit space | bounds | default |
 |---|---|---|---|---|
@@ -2848,7 +2952,9 @@ inequality, which biased fits near the no-decay boundary). Rules **0–3** as
 in `SBL_3+1_Usq`. Visible-decay variants exist as `SBL_3+1+decay_vis1`
 *(legacy: `3+1_decay_vis_model1`; coupling `g_phi`, paired osc/decay
 subchannels)* and `SBL_3+1+decay_vis2` *(legacy: `3+1_decay_vis_model2`;
-coupling `g_e`, needs separate `L` and `E` parameters)*.
+coupling `g_e`)*. Both visible-decay models need separate `L` and `E`
+parameters and have no closed-form gradient, so the default `grad-*` fit
+presets fall back to `good`/`fast` with a warning.
 
 | # | name | meaning | fit space | bounds | default |
 |---|---|---|---|---|---|
@@ -3246,7 +3352,7 @@ One approximation to note now: `L` is **frozen at its reference spectrum**.
 Inside the χ² the covariance is rescaled by the *current* prediction at every
 single evaluation, but the band machinery builds `L` once — the
 **linear-response approximation**. The default pre-fit band references the CV
-spectrum; the post-fit band, the `--mcmc-prefit` variant, and both degenerate
+spectrum; the post-fit band, the `profile --mcmc-prefit` variant, and both degenerate
 shortcuts (below) reference the best-fit spectrum, because that is the
 spectrum they are drawn around.
 
@@ -3265,14 +3371,15 @@ ratio-error propagation).
 
 *(Implemented in `getErrorBand` → `FillSystRandomThrow` (src/PROcess.cxx);
 the per-variable bands from `plot` and the default global pre-fit band both
-use this. `--mcmc-prefit` swaps in a prior-only Metropolis chain through the
+use this. `--mcmc-prefit` (a `profile` option) swaps in a prior-only Metropolis chain through the
 same machinery as C.2 with zero data — note that variant, like the post-fit
 band, references the best-fit spectrum rather than the CV.)*
 
 The idea is the simplest thing you could do: **throw every systematic from
 its prior many times, rebuild the spectrum each time, and look at the spread
 of spectra you get.** No data is involved anywhere. Concretely, for each of
-`N = 2500` throws `i` (configurable with `plot --band-throws N`):
+`N = 2500` throws `i` (configurable with `plot --band-throws N`; `global` and
+`profile` always use 2500):
 
 1. **Throw every spline from its prior**: `s_j⁽ⁱ⁾ ~ N(c_j, σ_j)` truncated to
    the spline's fit range (`restrict=` or its knob range), exactly as the
@@ -3338,9 +3445,10 @@ independent chains run in parallel (one per `-n` thread), each with 5,000
 burn-in steps (`--fit-options MCMC-Iterations`, `MCMC-Chains`,
 `MCMC-Burnin`). A short burn-in suffices because each chain's proposal starts
 from the linearised (Gauss-Newton) posterior covariance of the splines at the
-best fit, the same system the pull distributions use (Appendix F); physics
-parameters start at their box variance, since oscillation posteriors are often
-flat or multimodal around a narrow best-fit dip. The seed only changes how fast
+best fit, the same system the pull distributions use (Appendix F). (The
+separate `--mcmc-correlations` chain, which also floats physics, starts the
+physics parameters at their box variance instead, since oscillation
+posteriors are often flat or multimodal around a narrow best-fit dip.) The seed only changes how fast
 a chain adapts: the kept steps run with a frozen proposal, i.e. plain
 Metropolis on the unchanged target. Each kept step `i` gives a spectrum
 
@@ -3416,18 +3524,26 @@ response of `L` (frozen at the best-fit spectrum) and the promoted knobs'
 ```
 m_b  = q50_b                          the sample median
 e⁺_b = q84_b − m_b ,   e⁻_b = m_b − q16_b
-shift_b = m_b − P_b(θ̂)               stored as center_shift
+shift_b = [ Σ[:,B] (C + Σ_BB)⁻¹ (d − P(θ̂)) ]_b      stored as center_shift
 ```
 
-Why the **median** and not the best-fit spectrum? After Step 2 the sample
-cloud genuinely sits *away* from `P(θ̂)` — the data pulled it. If we quoted
-`|quantile − P(θ̂)|` instead, a thin band sitting next to the best fit would
-get folded into a fat band straddling it, which is both wrong and misleading.
-So the code measures the width about where the cloud actually is (the
-median), and records *how far the cloud moved* separately (`center_shift`).
-The stored covariance is made **central** for the same reason (second moment
-minus the mean-shift outer product), so that projected widths do not
-double-count the displacement.
+The shift is Step 2's mean pull evaluated once, analytically, at the best
+fit: where the data puts the covariance systematics given `θ̂` (exactly 0 for
+Asimov data). The samples set only the widths.
+
+Why measure the widths about the **median** and not the best-fit spectrum?
+After Step 2 the sample cloud genuinely sits *away* from `P(θ̂)` — the data
+pulled it. If we quoted `|quantile − P(θ̂)|` instead, a thin band sitting next
+to the best fit would get folded into a fat band straddling it, which is both
+wrong and misleading. So the code measures the width about where the cloud
+actually is (the median), and records *how far the data moved the prediction*
+separately (`center_shift`). The shift is not `m − P(θ̂)`: the median is the
+posterior median, which differs from the best-fit (maximum) point whenever
+the spline posterior is asymmetric, and it carries MCMC noise; the analytic
+pull is the one consistent with the fit and with the zero-free-parameter
+shortcut below. The stored covariance is made **central** for the same
+reason (about the sample mean), so that projected widths do not double-count
+the displacement.
 
 **Step 4 — what is drawn.** The red curve in every post-fit plot is the
 **constrained best fit**
@@ -3438,8 +3554,9 @@ P_constrained = P(θ̂) + shift
 
 — the spline best fit *plus* the covariance pull — folded into the best-fit
 histogram at construction, so the main stack view, 2D maps, slices,
-projections, and all ratio panels use it consistently. The band `[m − e⁻,
-m + e⁺]` rides exactly on that curve. The payoff of this convention: an
+projections, and all ratio panels use it consistently. The band is drawn as
+`[P_constrained − e⁻, P_constrained + e⁺]`: the widths measured about the
+median, placed on that curve. The payoff of this convention: an
 all-spline analysis and an all-covariance analysis of the same systematics
 produce the *same* red line and the *same* band (that is the equivalence of
 C.4 made visible); and for a spline-only fit `shift ≡ 0`, so nothing moves
@@ -3454,7 +3571,7 @@ MCMC runs at all. `getCovarianceOnlyErrorBand` evaluates the two closed-form
 lines once: shift `Σ[:,B](C+Σ_BB)⁻¹u`, covariance
 `Σ − Σ[:,B](C+Σ_BB)⁻¹Σ[B,:]`, symmetric errors `√diag`, centered on
 `P(θ̂) + shift`. (Called without data it returns the prior `√diag(Σ)` band —
-the pre-fit degenerate case.)
+the `profile --mcmc-prefit` pre-fit degenerate case.)
 
 **Legacy variant.** `global --legacy-postfit-error` (also on `profile`) skips
 Step 2 entirely and reverts to the pre-v3.0 recipe: the spline posterior of
@@ -3480,9 +3597,10 @@ Closure properties you can test:
   CV) the post-fit band is narrower everywhere, and in the high-statistics
   limit `Σ ≫ C` it approaches the pure statistical width — the data has
   simply measured the bins.
-* **Asimov closure**: with `d = P(θ̂)` the per-sample pulls average to zero,
-  `shift → 0`, and the constrained best fit coincides with the plain best
-  fit.
+* **Asimov closure**: with `d = P(θ̂)` the residual at the best fit vanishes,
+  so `shift = 0` exactly and the constrained best fit coincides with the
+  plain best fit (the per-sample pulls still scatter about zero and set the
+  width).
 * **The pull is a shrinkage of the residual — as a vector, not per bin**:
   the shift `Σ(C+Σ)⁻¹·u` scales each *mode* of Σ by a factor between 0 and 1
   (large where the systematic budget dominates the statistics, small where
@@ -3490,7 +3608,8 @@ Closure properties you can test:
   can legitimately be pulled *beyond* its own residual, or even against it,
   by its correlated neighbours — seeing that in a plot is not a bug.
 * **Representation independence**: converting a `covariance` systematic to
-  `covariance_to_spline` (all modes kept) must reproduce the same band and
+  `covariance_to_spline` (knobs plus the `_resid_cov` residual, so no mode is
+  dropped) must reproduce the same band and
   the same constrained best fit, up to MC noise, the linearity approximation,
   and pulls beyond 3σ.
 
@@ -3504,6 +3623,13 @@ Some things to note, which may not be obvious:
   (the analytic path) the logged `uᵀ(C+Σ)⁻¹u` at the best fit reproduces that
   fit χ² (to float rounding).
   `poisson` has no covariance term; covariance systematics are refused there.
+* **`--fixed-cov` and `--lndet`.** Under `--fixed-cov` the fit's M, its
+  statistical variances included, is frozen at the covariance reference, so
+  `C` is that frozen variance while the band's Σ is still built at the
+  best-fit spectrum. The identity above therefore holds only without
+  `--fixed-cov` and `--lndet` (whose ln det term is not part of
+  `uᵀ(C+Σ)⁻¹u`), without `<model><prior>`s, and without a spline `--fix`'d
+  away from its prior centre (whose pull the fit χ² keeps).
 * PROjector-masked channels (active-bins mask, zeroed data) are excluded
   from `B` automatically. Aka masked bins cannot pull on the systematics.
 * The post-fit band is a posterior **conditioned on the very data drawn on
@@ -3517,12 +3643,12 @@ Some things to note, which may not be obvious:
 ### C.4 Why this works — deriving the pull and its covariance
 
 Nothing in Step 2 of C.2 needs to be taken on faith: both formulas fall out
-of ordinary calculus on the χ², in about a page. What we can show is equivalance of pulls and covariance, aka *putting a systematic in the covariance matrix and fitting it as an
+of ordinary calculus on the χ², in about a page. What we can show is equivalence of pulls and covariance, aka *putting a systematic in the covariance matrix and fitting it as an
 explicit pull parameter are the **same fit**, and the pull's best-fit value
 and uncertainty can be recovered exactly even when you chose the covariance
 route.* (This is the result of G. Putnam's SBN note "How to Obtain Pull Terms
-for Systematic Uncertainties Embedded in a Covariance Matrix", written here
-in PROfit's variables. Need to upload to DocDB)
+for Systematic Uncertainties Embedded in a Covariance Matrix" (May 2026),
+written here in PROfit's variables.)
 
 **Setup.** Take the covariance systematics and make them explicit fit
 parameters for a moment. C.0 built `Σ = L·Lᵀ`, so each non-zero column of `L`
@@ -3708,7 +3834,8 @@ S_c = Σ_{b∈c} P_b      the prediction total in channel c
 Consequences:
 - The χ² is **exactly** invariant under s → k·s, so the overall rate is
   invisible.
-- The statistical term never moves with the fit.
+- With `neyman` the statistical term (the data) never moves with the fit;
+  `pearson` and `CNP` recompute theirs from the prediction being tested.
 - The analytic gradient carries both the rescale and the projector derivatives,
   and is checked against finite differences by `scale-test --tests gradcheck`.
 
@@ -3723,7 +3850,9 @@ A covariance matrix M can be split into normalisation, mixed and shape parts:
 ```
 
 It is rebuilt about the **current** rescaled prediction at every evaluation, as
-MiniBooNE rebuilt it at each oscillation point. The projection covers every
+MiniBooNE rebuilt it at each oscillation point (under `--fixed-cov` it is
+built once, about the covariance reference rescaled onto the data, and held,
+like the rest of M). The projection covers every
 covariance source: universes, flat, `norm_to_covariance`, external, MC-stat,
 and the residuals of covariance→spline decompositions.
 
@@ -3769,8 +3898,9 @@ shape uncertainty only. `--shapeonly` implies `--area-norm`, and the band
 builders then do the following.
 
 - **Pre-fit band** (`getErrorBand`):
-  1. Throw every knob `θ_k ~ N(c_k, σ_k)`, build the spectrum, and add a
-     correlated covariance throw.
+  1. Throw every knob from its prior exactly as in C.1 (truncated,
+     correlated blocks jointly, uniform priors flat, `--fix`'d knobs held),
+     build the spectrum, and add a correlated covariance throw.
   2. **Rescale that throw per channel onto the CV's channel totals.**
   3. Take the 16/84% quantiles per bin as usual (Appendix C).
 
@@ -3797,7 +3927,7 @@ builders then do the following.
   construction: only its energy dependence is tested, not the ND/FD rate.
 - **Fractional-systematics breakdowns and covariance plots.** These are the
   `_fractional_systematics.pdf` family, `_PROplot_Covar.pdf` and the ROOT
-  `Covariance/` directory. Under `--shapeonly`, `plot` projects every
+  `Covariance/` directory (the last two only with `plot --with-covar`). Under `--shapeonly`, `plot` projects every
   systematic's matrix onto shape about the CV first, so they show exactly the
   M_shape the fit uses. Every such page carries a light-grey "shape-only" note.
   Expect big changes relative to the full plots:
@@ -3833,7 +3963,9 @@ minimum:
   variance. That depends on the metric:
   * `neyman`: zero-data bins drop out, since their variance *is* the data;
   * `CNP`, `pearson`, `poisson`: every active bin counts.
-* **`n_free_physics`**: physics parameters that are not fixed.
+* **`n_free_physics`**: physics parameters that are not fixed, less one per
+  `<model><prior>` acting on a free one (the prior is one pseudo-measurement,
+  so such a parameter nets zero).
 * **`n_free_uniform`**: free `prior_type="uniform"` splines. They have no
   pull term, so each one is a genuine free parameter.
 * **Gaussian-prior splines net zero**, whether the prior comes from XML
@@ -4026,6 +4158,8 @@ C       = the fit metric's own statistical variance over the bins in the χ²
 Λ       = prior precision:  P⁻¹ for Gaussian splines (as Pull() applies it)
                             1   for each α
                             12/W² for physics and uniform splines (W = fit range)
+                            + g gᵀ/σ² on the physics block for each <model><prior>
+                              (g = ∂q/∂φ, q its prior quantity)
 H       = Jᵀ C⁻¹ J + Λ
 Σ_post  = H⁻¹
 ```
@@ -4157,7 +4291,8 @@ which puts page 4 on the same footing as the others. σ_d is the data-only
 width with everything else marginalised. From F.5, remove the parameter's own
 box term: 1/σ²_d = 1/Σ_post,ii − 12/W². A box edge is censored as in F.7. The
 parameter counts as weakly constrained unless σ²_d is below 95% of the box
-variance W²/12.
+variance W²/12. Page 4 gets no whitened χ², and its expected spread of the
+mean, 1/√n, assumes independent pulls.
 
 ### F.9 Limits
 
@@ -4259,6 +4394,13 @@ The overlap is never detected automatically. You switch it on per
     pearson and CNP are not implemented.
   * scale-test.
   * Visible-decay models.
+  * `--inject-data` (reweighted data carry no shared cells).
+  * `overlap_common` on a data MCFile, or without `overlap_matching_vars`
+    on the same MCFile.
+  * `overlap_matching_vars` on the MC with no interaction actually shared
+    between channels (check the expressions and `overlap_common` cuts).
+  * An `_overlap_mc.bin` whose entry count no longer matches the MC events
+    (re-run `process`).
 
 `process` writes `<tag>_overlap_mc.bin` and `<tag>_overlap_data.bin` next to
 the usual caches. `_prop.bin`, `_syst.bin` and `_data.bin` are unchanged, and
