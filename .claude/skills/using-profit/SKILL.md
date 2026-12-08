@@ -113,8 +113,9 @@ PROfit -x cfg.xml -t TAG [GLOBAL OPTIONS] SUBCOMMAND [SUBCOMMAND OPTIONS]
   and `--pseudo-experiment` fluctuate it; real data come from a `<data>` section in the
   XML (or `-d data.xml`, for every subcommand) — then `-i` no longer changes the data;
   `--use-fake-data` ignores real data.
-- **χ²** (default `neyman`): `rᵀM⁻¹r + spline pulls`, `M = stat + (fractional cov
-  scaled by the prediction)`. Metrics: `neyman` | `pearson` | `CNP` | `poisson`.
+- **χ²** (default `CNP` since 2026-12-08; `neyman` before): `rᵀM⁻¹r + spline pulls`,
+  `M = stat + (fractional cov scaled by the prediction)`. Metrics: `CNP` | `neyman` |
+  `pearson` | `poisson`.
 
 ## Choosing a workflow
 
@@ -140,7 +141,7 @@ Full recipes with every flag: `references/workflows.md`. CLI reference:
 
 | Setting | Fast (development, scans) | Accurate (results) |
 |---|---|---|
-| Metric `-c` | `neyman` | `CNP` (low-count bins), checked with `fc` at a few points |
+| Metric `-c` | `neyman` | `CNP` (default), checked with `fc` at a few points |
 | Covariance mode | see below | see below |
 | Gradient | `analytic` (default) | same |
 | Presets `-p GLOBAL SCAN` | `grad-good grad-fast` (default) | `grad-deep grad-good`; confirm vs `grad-overkill` |

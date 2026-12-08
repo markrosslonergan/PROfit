@@ -109,7 +109,7 @@ run_step plotbsub plot --bkg-subtract background
 
 # --- Section 6: global fits -----------------------------------------------------
 run_step glob1   "${INJECT[@]}" global --mcmc-correlations
-run_step globcnp -c CNP global
+run_step globney -c neyman global
 # poisson has no covariance term: drop the MC-stat and covariance systematics.
 run_step globpoi -c poisson --exclude-systs MCStat RPA_CCQE NormCCMEC CoulombCCQE MaCCRES MvCCRES global
 # Pull distributions need a fluctuated dataset (Asimov pulls are all 0).

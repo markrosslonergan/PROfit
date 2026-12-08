@@ -309,7 +309,7 @@ subchannels="_oscnue$" min="0" max="50" default="0"/></model>`; then `-i mu 1 gl
 (nominal-signal Asimov), `surface --xvar mu --linx …` or `profile`.
 
 **Statistical overlap** (two analyses sharing events): add `overlap_matching_vars` to
-data and MC MCFiles (xml.md §9); neyman only. Expect Asimov exactness and FC calibrated;
+data and MC MCFiles (xml.md §9); neyman only, so pass `-c neyman`. Expect Asimov exactness and FC calibrated;
 fluctuated-data Δχ² is slightly noisier than either analysis alone.
 
 **Exposure projections**: `--scale _ICARUS_ 2` (pattern + factor, repeatable).

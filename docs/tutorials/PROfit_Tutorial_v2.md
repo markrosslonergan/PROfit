@@ -30,6 +30,9 @@ Useful contacts and links:
 > tags still work as aliases, with a warning. Breaking XML changes were made in the v1→v2 update, so
 > v1.x XMLs will **not** work with v2/v3 binaries, and bugfixes are not
 > back-ported to the v1.1 line — use v2.1.1+ for anything new.
+> Since 2026-12-08 the default χ² metric is **`CNP`** (it was `neyman`).
+> Numbers and figures in this tutorial from runs without `-c` were made with
+> `neyman`; add `-c neyman` to reproduce them.
 
 ### Getting set up
 
@@ -187,7 +190,8 @@ in **σ units** of their knobs. Covariance-type systematics are *not* fit
 parameters — they are marginalized analytically inside the χ² covariance
 matrix.
 
-**The χ².** For the default metric, `neyman` (class `PROchi`):
+**The χ².** For the default metric, `CNP` (class `PROCNP`), and the other two
+covariance metrics, `neyman` and `pearson`:
 
 ```
 χ² = Δᵀ M⁻¹ Δ  +  Σ pulls(θ)
@@ -195,10 +199,10 @@ M  = stat  +  (collapsed, prediction-scaled fractional covariance)
 ```
 
 with a Gaussian pull term on every spline parameter (priors and centers
-configurable per systematic in the XML). `pearson` takes the statistical
-variance from the prediction instead of the data, `CNP` uses the
-combined-Neyman-Pearson variance, and `poisson` uses the
-Baker-Cousins likelihood-ratio sum. It has no covariance term, so it refuses
+configurable per systematic in the XML). The three differ only in the
+statistical variance of each bin: `CNP` uses the combined Neyman-Pearson
+variance 3/(1/d + 2/μ), `neyman` the data d and `pearson` the prediction μ.
+`poisson` uses the Baker-Cousins likelihood-ratio sum. It has no covariance term, so it refuses
 to run while any covariance-type systematic (MC-stat included) is selected;
 drop them with `--exclude-systs`.
 
@@ -839,7 +843,7 @@ multithreaded runs are statistically equivalent but not byte-identical.
 | `--syst-only` | fix ALL physics parameters (nuisance-only fit) |
 | `--statonly` | `surface` only: scan a statistics-only surface (no systematics) |
 | `--shapeonly` (alias `--shape-only`) / `--rateonly` | shape-only or single-bin-normalisation analysis. Shape-only: in every collapsed channel (per mode × detector × channel) the *prediction* is rescaled onto the data's integral before the χ² (the data is never touched, so the statistical term is fixed and the χ² is exactly invariant under an overall rate change); that rescale removes the normalisation part of every spline, and the covariance systematics are projected onto shape (the MiniBooNE M_shape) about the current prediction at every evaluation. The systematics themselves stay physical. One dof per channel is lost; `fc`/brazil/`fc-adaptive` inherit the flag. Implies `--area-norm` for plots. Full details: [Appendix D](#appendix-d-shape-only-fits---shapeonly-in-full). |
-| `-c/--chi2 neyman\|pearson\|CNP\|poisson` | χ² metric (default `neyman`; legacy aliases `PROchi`/`PROCNP`/`Poisson`) |
+| `-c/--chi2 CNP\|neyman\|pearson\|poisson` | χ² metric (default `CNP`; legacy aliases `PROchi`/`PROCNP`/`Poisson`) |
 | `--grad-mode analytic` | gradient strategy: `analytic` (default, alias `exact`) / `central-full` / `one-sided-full` / `central-lin` (Gauss-Newton) / `one-sided-lin` |
 
 `--syst-list` and `--exclude-systs` accept XML names, plotnames or tags (a tag
@@ -1344,7 +1348,7 @@ warns and the normal descent is used.
 ### Metric choice matters
 
 ```bash
-PROfit -x tutorial.xml -t TUT -o globcnp --seed 405 -n 8 -c CNP global
+PROfit -x tutorial.xml -t TUT -o globney --seed 405 -n 8 -c neyman global
 PROfit -x tutorial.xml -t TUT -o globpea --seed 405 -n 8 -c pearson global
 PROfit -x tutorial.xml -t TUT -o globpoi --seed 405 -n 8 -c poisson \
     --exclude-systs MCStat RPA_CCQE NormCCMEC CoulombCCQE MaCCRES MvCCRES global
@@ -1354,16 +1358,19 @@ The `poisson` run has to drop this config's MC-stat and five covariance
 systematics, because a Poisson likelihood has no covariance term to put them in
 (see below).
 
-`neyman` (the default; class `PROchi`) is the classic Neyman χ² — the
+`CNP` (the default; class `PROCNP`) takes the statistical variance of each bin
+from the combined Neyman-Pearson form `3/(1/d + 2/μ)`
+([X. Ji et al.](https://arxiv.org/pdf/1903.07185)), μ being the prediction at
+the tested point (nuisance pulls included; `μ/2` in a zero-data bin), plus the
+scaled systematic covariance and Gaussian pulls. Of the three χ² forms its bias
+in low-count bins is the smallest, which is why it is the default.
+`neyman` (class `PROchi`) is the classic Neyman χ²: the
 statistical variance of each bin is the *observed data* count (zero-data
-bins drop out = Gaussian marginalization) — plus the scaled systematic
-covariance and Gaussian pulls; `pearson` is the textbook Pearson χ², with
+bins drop out = Gaussian marginalization). It is the only metric that supports
+statistical overlap between analyses ([Appendix G](#appendix-g-combining-analyses-that-share-events-statistical-overlap)).
+`pearson` is the textbook Pearson χ², with
 the statistical variance instead the *predicted* count μ at the current
-parameter point (zero-data bins are kept); `CNP` swaps the statistical
-variance for the combined
-Neyman-Pearson form `3/(1/d + 2/μ)` ([X. Ji et al.](https://arxiv.org/pdf/1903.07185)),
-μ being the prediction at the tested point (nuisance pulls included; `μ/2` in
-a zero-data bin), and is the **recommended** choice whenever bins can be low-statistics;
+parameter point (zero-data bins are kept);
 `poisson` is the Baker-Cousins likelihood-ratio sum. It has no covariance
 term, so it is a fatal error to run it with any covariance-type systematic
 (MC-stat included) still selected: remove them with `--exclude-systs`. Under
@@ -1378,7 +1385,12 @@ All four have the closed-form analytic gradient (and the `grad-*` preset
 defaults). Before 2026-11-23 `CNP` took μ from the physics-only central value
 (every spline at 0), had no analytic gradient and fell back to `central-lin`
 with the `good`/`fast` presets; its results, FC files and PROjector
-constraints from then are not comparable. Adding a
+constraints from then are not comparable. Until 2026-12-08 the default was
+`neyman`. An FC file or PROjector constraint made without `-c` before then
+records `neyman`, and `fc --reuse` or a stage-2 fit refuses it unless you pass
+`-c neyman`. An `fc-adaptive` mesh, bank or brazil archive does not record the
+metric (except in profile mode), so continue an older run with `-c neyman` or it
+will mix the two statistics without a warning. Adding a
 new metric
 is deliberately easy — they all implement the same `PROmetric` interface.
 
@@ -4193,6 +4205,7 @@ The overlap is never detected automatically. You switch it on per
 
 * **On data MCFiles** the attribute records the *observed* shared cells. The
   neyman metric uses them: V = diag(n) + the shared counts off the diagonal.
+  Run with `-c neyman`: the default metric, `CNP`, refuses an overlap config.
   The data events must have unit weight, which is fatal otherwise.
 * **On MC MCFiles** it records which MC entries are the same interaction.
   Every toy (fc, fc-adaptive, surface `--brazil-band`, `--pseudo-experiment`,
@@ -4222,8 +4235,9 @@ The overlap is never detected automatically. You switch it on per
   * Real data fitted with MC overlap but no data overlap (the toys would be
     correlated and the fit would not).
   * Toy subcommands on real data with data overlap but no MC overlap.
-  * Any metric other than neyman. Poisson cannot carry a covariance at all;
-    pearson and CNP are not implemented.
+  * Any metric other than neyman, including the default `CNP`: pass
+    `-c neyman`. Poisson cannot carry a covariance at all; pearson and CNP
+    are not implemented.
   * scale-test.
   * Visible-decay models.
   * `--inject-data` (reweighted data carry no shared cells).

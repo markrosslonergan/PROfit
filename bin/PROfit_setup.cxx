@@ -740,7 +740,8 @@ void stat_overlap_check(const PROpt &options, const PROpeller &prop, const PROmo
     };
 
     if(options.chi2 != "neyman")
-        fatal("statistical overlap between analyses is only supported by the neyman metric (-c neyman); got " + options.chi2 + ".");
+        fatal("statistical overlap between analyses is only supported by the neyman metric; got " + options.chi2 +
+              (options.chi2_user_set ? "" : " (the default)") + ". Pass -c neyman.");
     if(mc_overlap && model.uses_get_counts())
         fatal("statistical overlap is not supported for visible-decay models.");
     // Toys and the fit statistic must treat the overlap the same way.

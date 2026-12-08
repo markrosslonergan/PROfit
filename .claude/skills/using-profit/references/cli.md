@@ -81,7 +81,7 @@ PROfit -x cfg.xml -t TAG [GLOBAL OPTIONS] SUBCOMMAND [SUBCOMMAND OPTIONS]
 ### Metric, covariance, fitter
 | Option | Meaning |
 |---|---|
-| `-c,--chi2` [neyman] | `neyman` \| `pearson` \| `CNP` \| `poisson` (legacy `PROchi`/`PROCNP`/`Poisson` alias with a warning) |
+| `-c,--chi2` [CNP] | `CNP` \| `neyman` \| `pearson` \| `poisson` (legacy `PROchi`/`PROCNP`/`Poisson` alias with a warning) |
 | `--variable-cov` / `--fixed-cov` (`--frozen-cov`) | covariance mode (exclusive; default variable) |
 | `--lndet` | add ln det M − ln det M(ref) (studies only) |
 | `--cov-reference NAME VAL …` | reference point: physics physical units, splines σ |

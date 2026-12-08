@@ -90,7 +90,7 @@ namespace PROfit {
 
         // chi^2 metric name and binned/eventbyevent flags (passed straight through
         // to the inner per-throw fits — mirrors fc_args.chi2 / fc_args.binned).
-        std::string chi2 = "neyman";
+        std::string chi2 = "CNP";
         bool        binned = true;
         bool        shape_only = false; ///< --shapeonly: every inner metric is built shape-only (must match the data fit).
 

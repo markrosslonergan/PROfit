@@ -36,7 +36,7 @@ namespace PROfit {
             return std::unique_ptr<PROmetric>(new PROCNP("", config, prop, systs, model, data, strat, shape_only, physics_param_fixed));
         if(kind == "poisson")
             return std::unique_ptr<PROmetric>(new PROpoisson("", config, prop, systs, model, data, strat, shape_only, physics_param_fixed));
-        log<LOG_ERROR>(L"%1% || Unrecognized chi2 function %2%. Options: neyman (default), pearson, CNP, poisson (legacy aliases: PROchi, PROCNP, Poisson).") % __func__ % chi2_kind.c_str();
+        log<LOG_ERROR>(L"%1% || Unrecognized chi2 function %2%. Options: CNP (default), neyman, pearson, poisson (legacy aliases: PROchi, PROCNP, Poisson).") % __func__ % chi2_kind.c_str();
         return nullptr;
     }
 

@@ -189,7 +189,11 @@ the exact command lines and version.
 - Event-matching variables are stored as float (run/event numbers > 2^24 lose precision).
 - 2D variables as model kinematic input are not rejected but use only x edges.
 - `mcmc` subcommand is work in progress; HMC is experimental.
-- Statistical overlap: neyman only; MC-stat off-diagonals and cross-stage PROjector
+- The default metric changed from `neyman` to `CNP` on 2026-12-08. Results made without `-c`
+  before then are neyman. FC files and PROjector constraints record the metric and refuse a
+  mismatch; fc-adaptive meshes/banks/brazil archives do not (except in profile mode), so
+  continue an older AFC run with `-c neyman` or it mixes the two statistics silently.
+- Statistical overlap: neyman only (`-c neyman`; the default CNP is refused); MC-stat off-diagonals and cross-stage PROjector
   sharing not included.
 - `fc --fixed-cov` uses one run-wide reference (by design); "fixed at each tested point"
   for appearance exclusions is not implemented.

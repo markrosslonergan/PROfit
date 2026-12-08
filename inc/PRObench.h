@@ -113,7 +113,7 @@ namespace PRObench {
         bool throw_phys = false;
         /// (p) benchmark: metric (canonical --chi2 name) and shape-only flag of the
         /// per-universe metrics.
-        std::string chi2 = "neyman";
+        std::string chi2 = "CNP";
         bool shape_only = false;
         /// (p) benchmark: the `precondition` fit option for every preset (from --fit-options).
         int precondition = -1;

@@ -287,8 +287,8 @@ When two analyses in one XML share events, add `overlap_matching_vars="run,subru
 to the **data** MCFiles (observed shared counts → off-diagonal stat covariance) **and**
 the **MC** MCFiles (expected overlap for toys/Asimov), optionally `overlap_common="cut"`
 on MC to mark the commonly processed subset. The key must identify one *interaction*
-(include a slice/neutrino id). Neyman only (other metrics, scale-test and visible-decay
-models are refused); real data with MC overlap but no data overlap is fatal. Writes
+(include a slice/neutrino id). Neyman only — pass `-c neyman`, the default CNP is refused
+(as are the other metrics, scale-test and visible-decay models); real data with MC overlap but no data overlap is fatal. Writes
 `TAG_overlap_mc.bin`/`_overlap_data.bin`; hashed. Without the attributes nothing changes.
 PROjector stage 2 counts cross-stage shared events as exclusive (warned); MC-stat
 off-diagonals are not included.

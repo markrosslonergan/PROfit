@@ -29,9 +29,9 @@ variance enter.
 
 | `-c` | Stat variance | Zero-data bins | Notes |
 |---|---|---|---|
-| `neyman` (default; class PROchi) | data d | **drop out** (Gaussian marginalisation) | fast; biased low-count; only metric supporting statistical overlap |
+| `neyman` (class PROchi; the default before 2026-12-08) | data d | **drop out** (Gaussian marginalisation) | fast; biased low-count; only metric supporting statistical overlap |
 | `pearson` | prediction μ | kept | |
-| `CNP` | 3/(1/d + 2/μ), μ/2 at d=0 (Ji et al.) | kept | recommended for low-count bins. Since 2026-11-23 μ is the full current prediction (older CNP results are not comparable) |
+| `CNP` (default) | 3/(1/d + 2/μ), μ/2 at d=0 (Ji et al.) | kept | smallest low-count bias of the three χ² forms. Since 2026-11-23 μ is the full current prediction (older CNP results are not comparable) |
 | `poisson` | Baker–Cousins likelihood ratio, computed in double | kept | **no covariance term: refuses any covariance syst incl. MC-stat** |
 
 All four have the analytic gradient (binned mode). Legacy spellings `PROchi`, `PROCNP`,

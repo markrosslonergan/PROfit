@@ -143,7 +143,8 @@ run_test t00process process
 run_test t01global        --use-fake-data global
 # The physics-free post-fit correlation chain is opt-in; keep it exercised.
 run_test t01bglobalcorr   --use-fake-data global --mcmc-correlations
-run_test t02globalcnp     --use-fake-data -c PROCNP global
+# t01 runs the default metric (CNP); t02 runs neyman through its legacy spelling.
+run_test t02globalney     --use-fake-data -c PROchi global
 # Poisson has no covariance term: it refuses covariance systs (incl. MCStat) unless excluded.
 run_test t03globalpoisson --use-fake-data -c Poisson --exclude-systs MCStat RPA_CCQE NormCCMEC CoulombCCQE MaCCRES MvCCRES global
 expect_fail t03cpoissoncov --use-fake-data -c poisson global
@@ -172,7 +173,7 @@ run_test t12plotbkgsub    --use-fake-data plot --bkg-subtract background
 # their statistical term, the scan warm-start path, FC (flag must reach the
 # per-universe metrics), and the width+area plot combination.
 run_test t12sglobal       --use-fake-data --shapeonly global
-run_test t12sglobalcnp    --use-fake-data --shapeonly -c CNP global
+run_test t12sglobalney    --use-fake-data --shapeonly -c neyman global
 run_test t12sglobalpois   --use-fake-data --shapeonly -c poisson --exclude-systs MCStat RPA_CCQE NormCCMEC CoulombCCQE MaCCRES MvCCRES global
 run_test t12sprofile      --use-fake-data --shapeonly profile
 run_test t12sfc           --use-fake-data --shapeonly fc -u 2
@@ -596,6 +597,8 @@ COMMON=("${SAVED_COMMON[@]}")
 # entries, so it carries no information nue lacks: with the overlap declared, the
 # stat-only Asimov surface must equal the plain config's exactly. The key adds
 # category so an offbeam entry never matches a beam entry with the same Run/Subrun/Evt.
+# Overlap is neyman-only and the default metric is CNP, so every fit here passes -c neyman
+# (t68 too: the t69 closure compares its surface with t65's).
 awk '
     /<channel name="nue"/ { inb=1; blk="" }
     inb { blk = blk $0 "\n"; if ($0 ~ /<\/channel>/) { printf "%s", blk; b=blk; gsub(/name="nue"/, "name=\"nueB\"", b); printf "%s", b; inb=0 }; next }
@@ -607,20 +610,20 @@ sed 's| overlap_matching_vars="Run,Subrun,Evt,category"||' local_overlap.xml > l
 SAVED_COMMON=("${COMMON[@]}")
 COMMON=(-x local_overlap.xml -t "${TAG}ov" -n 1 -v 2 --seed 405 --preset fast)
 run_test t60ovprocess process
-run_test t61ovglobal  --use-fake-data global
-run_test t62ovpe      --use-fake-data --pseudo-experiment global
-run_test t63ovfc      --use-fake-data -i dmsq 1 sinsq2thme 0.01 fc -u 2
+run_test t61ovglobal  --use-fake-data -c neyman global
+run_test t62ovpe      --use-fake-data -c neyman --pseudo-experiment global
+run_test t63ovfc      --use-fake-data -c neyman -i dmsq 1 sinsq2thme 0.01 fc -u 2
 expect_fail t64ovcnp  --use-fake-data -c CNP global
-run_test t65ovsurf    --use-fake-data --statonly surface -g 4 "${AXES[@]}"
-AFCOV=(fc-adaptive --throws 2 --prepass-amr-initial 3 3 --prepass-amr-levels 1
+run_test t65ovsurf    --use-fake-data -c neyman --statonly surface -g 4 "${AXES[@]}"
+AFCOV=(-c neyman fc-adaptive --throws 2 --prepass-amr-initial 3 3 --prepass-amr-levels 1
        --p-thresh 0.33 --baseline-level 1 "${AXES[@]}")
 run_test_tag t66ovafcmesh   t66ovafc --use-fake-data "${AFCOV[@]}" --mode build-mesh
 run_test_tag t66ovafcbank   t66ovafc --use-fake-data "${AFCOV[@]}" --mode init-bank --n-pe-min 1 --n-pe-max 1
 run_test_tag t66ovafcbrazil t66ovafc --use-fake-data "${AFCOV[@]}" --mode brazil --n-brazil-throws 2
 COMMON=(-x local_overlap_none.xml -t "${TAG}ovn" -n 1 -v 2 --seed 405 --preset fast)
-run_test t67ovnsurf   --use-fake-data --statonly surface -g 4 "${AXES[@]}"
+run_test t67ovnsurf   --use-fake-data -c neyman --statonly surface -g 4 "${AXES[@]}"
 COMMON=("${SAVED_COMMON[@]}")
-run_test t68asurf     --use-fake-data --statonly surface -g 4 "${AXES[@]}"
+run_test t68asurf     --use-fake-data -c neyman --statonly surface -g 4 "${AXES[@]}"
 # A+B with the overlap matches A alone (float noise); without it, it does not.
 surf_match() {
     awk 'FNR==1{f++} FNR>10{k=$1"_"$2; v[f,k]=$3; keys[k]=1}
@@ -842,10 +845,10 @@ COMMON=("${SAVED_COMMON[@]}")
 # analytic mode). A frozen M does not grow with the prediction, so at the random
 # spline points of gradcheck chi2 is huge and the float FD reference is noise: the
 # frozen and pearson checks pin the splines.
-run_test t81aldgrad -l logs/t81aldgrad.full.log -w 3 --use-fake-data -i dmsq 1 sinsq2thme 0.02 --lndet \
+run_test t81aldgrad -l logs/t81aldgrad.full.log -w 3 --use-fake-data -i dmsq 1 sinsq2thme 0.02 -c neyman --lndet \
     scale-test --tests gradcheck -N 200
 grad_norm_check t81bldgradrel logs/t81aldgrad.full.log
-run_test t81cldshgrad -l logs/t81cldshgrad.full.log -w 3 --use-fake-data -i dmsq 1 sinsq2thme 0.02 --lndet --shapeonly \
+run_test t81cldshgrad -l logs/t81cldshgrad.full.log -w 3 --use-fake-data -i dmsq 1 sinsq2thme 0.02 -c neyman --lndet --shapeonly \
     scale-test --tests gradcheck -N 200
 grad_norm_check t81dldshgradrel logs/t81cldshgrad.full.log
 run_test t81eldpeagrad -l logs/t81eldpeagrad.full.log -w 3 --use-fake-data -i dmsq 1 sinsq2thme 0.02 --fix "${SPLINES[@]}" \
@@ -946,14 +949,14 @@ else
 fi
 
 # --- 22. --profile-nuisances (Gauss-Newton nuisance solve, -c poisson only) -------
-# Neyman has no Gauss-Newton system: the flag falls back to the normal descent, so an
-# SBN fit with it is byte-identical to t01. Poisson with it: smoke run.
+# The covariance metrics have no Gauss-Newton system: the flag falls back to the normal
+# descent, so an SBN fit with it is byte-identical to t01 (default metric, CNP). Poisson with it: smoke run.
 run_test t85aprofsbn --use-fake-data --profile-nuisances global
 if cmp -s "${TAG}_t01global_global_fit.txt" "${TAG}_t85aprofsbn_global_fit.txt"; then
     note "PASS  t85bprofsbnsame  (SBN global fit byte-identical with --profile-nuisances)"
     PASS=$((PASS+1))
 else
-    note "FAIL  t85bprofsbnsame  (--profile-nuisances changed a neyman fit)"
+    note "FAIL  t85bprofsbnsame  (--profile-nuisances changed a CNP fit)"
     FAIL=$((FAIL+1))
 fi
 run_test t85cprofpois --use-fake-data -i dmsq 1 sinsq2thme 0.02 -c poisson "${PEX[@]}" --profile-nuisances global
