@@ -597,8 +597,9 @@ COMMON=("${SAVED_COMMON[@]}")
 # entries, so it carries no information nue lacks: with the overlap declared, the
 # stat-only Asimov surface must equal the plain config's exactly. The key adds
 # category so an offbeam entry never matches a beam entry with the same Run/Subrun/Evt.
-# Overlap is neyman-only and the default metric is CNP, so every fit here passes -c neyman
-# (t68 too: the t69 closure compares its surface with t65's).
+# Overlap is neyman-only and the default metric is CNP, so every run here passes -c neyman,
+# process included (every subcommand builds the data and a metric). t68 too: the t69
+# closure compares its surface with t65's.
 awk '
     /<channel name="nue"/ { inb=1; blk="" }
     inb { blk = blk $0 "\n"; if ($0 ~ /<\/channel>/) { printf "%s", blk; b=blk; gsub(/name="nue"/, "name=\"nueB\"", b); printf "%s", b; inb=0 }; next }
@@ -609,7 +610,7 @@ awk '
 sed 's| overlap_matching_vars="Run,Subrun,Evt,category"||' local_overlap.xml > local_overlap_none.xml
 SAVED_COMMON=("${COMMON[@]}")
 COMMON=(-x local_overlap.xml -t "${TAG}ov" -n 1 -v 2 --seed 405 --preset fast)
-run_test t60ovprocess process
+run_test t60ovprocess -c neyman process
 run_test t61ovglobal  --use-fake-data -c neyman global
 run_test t62ovpe      --use-fake-data -c neyman --pseudo-experiment global
 run_test t63ovfc      --use-fake-data -c neyman -i dmsq 1 sinsq2thme 0.01 fc -u 2

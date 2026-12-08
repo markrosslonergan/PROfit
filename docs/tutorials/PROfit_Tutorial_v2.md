@@ -4205,7 +4205,8 @@ The overlap is never detected automatically. You switch it on per
 
 * **On data MCFiles** the attribute records the *observed* shared cells. The
   neyman metric uses them: V = diag(n) + the shared counts off the diagonal.
-  Run with `-c neyman`: the default metric, `CNP`, refuses an overlap config.
+  Pass `-c neyman` to every command on such a config, `process` and `plot`
+  included: the default metric, `CNP`, refuses an overlap config.
   The data events must have unit weight, which is fatal otherwise.
 * **On MC MCFiles** it records which MC entries are the same interaction.
   Every toy (fc, fc-adaptive, surface `--brazil-band`, `--pseudo-experiment`,
