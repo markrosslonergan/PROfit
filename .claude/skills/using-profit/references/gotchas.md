@@ -27,7 +27,7 @@ them yourself whenever the list below applies. Caches: re-run the `process` subc
 rerun with a new `-o`.
 
 - you changed `<model>` (tag, attributes, template parameters, `<prior>`s), a
-  `<correlation>`, a HistVar histogram's contents, or added files to a wildcard;
+  `<correlation>`, a MC ROOT file in place, or added files to a wildcard;
 - PROfit was updated with a fix that touches what the artifact contains. Fixes that
   changed physics, newest first:
 

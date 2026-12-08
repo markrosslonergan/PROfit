@@ -706,9 +706,9 @@ vertical-morphing practice). Things to get right:
   systematic (all events fall out of scope, flat spline);
 * lookups happen on each histogram's own binning; out-of-range events get
   weight 1;
-* the config hash covers the filenames and knob values but **not the
-  histogram contents** — after editing a variation file in place, re-run
-  `process --force`.
+* the config hash covers the filenames, the knob values and (since
+  2026-12-07) the histogram contents, so editing a variation file in place
+  makes PROfit ask for a fresh `process`.
 
 ---
 
@@ -794,8 +794,10 @@ cannot currently be combined with `<correlation>` (see the PROjector section).
   `TUT_syst.bin` (the systematics) in the current directory; every later run
   with the same tag loads these instead of touching ROOT files. You almost
   never need to run `process` explicitly.
-- A MurmurHash of the XML is stored inside the binaries. Change the XML and
-  keep the tag, and PROfit refuses to load with a hash-mismatch ERROR — rerun
+- A hash of every XML input that `process` bakes into the caches (files, POT,
+  binning, weights, systematic settings; not `<model>`, priors, correlations
+  or plot labels) is stored inside the binaries. Change one of those and keep
+  the tag, and PROfit refuses to load with a hash-mismatch ERROR — rerun
   `process` (or change the tag). `--force` overrides the check; be careful.
 - `-o/--output v1` is a *secondary* label that goes into every output
   filename (`<tag>_<out>_...`) but does **not** touch the binaries. Use it to

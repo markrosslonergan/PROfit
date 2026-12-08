@@ -258,7 +258,7 @@ Not hashed (no re-process needed). **Fatal together with `--projector`.**
 (fatal otherwise); the extreme knobvals bound the parameter. `<subchannel>` names are
 exact and **not checked** — a typo silently disables the systematic. Out-of-range events
 get weight 1; a value exactly on the upper edge takes the overflow content. The hash
-covers filenames and knobvals, not histogram contents — re-run `process` after editing.
+covers filenames, knobvals and (since 2026-12-07) the histogram contents.
 
 ## 8. Real data: `<data>`
 
@@ -342,12 +342,17 @@ n_L × n_E global bins × components × reco bins — 200×20 OOMs).
 
 ## 12. What the cache hash covers
 
-MurmurHash of the XML (with MC paths as written). Hashed: structure, binnings, files
-(pattern strings only), weights, systematics, `smooth=`, overlap attributes, HistVar
-filenames/knobvals. **Not hashed**: anything in `<model>` (tags, options, priors,
-template parameters), `<correlation>`, plot flags (`plot=` — but a missing matrix is
-refused), the fit variable choice, files newly matching a wildcard, HistVar histogram
-contents, and *code changes*. A hash mismatch is an ERROR: re-run `process` (or change
+`PROconfig::CalcHash`: a MurmurHash of every XML input `process` bakes into the caches —
+structure, bin edges, `<detector pot>`, each `<MCFile>`'s filename (pattern as written),
+treename, pot, scale, maxevents and partial_load_frac, branch weights/variables/model_rule/
+incl_systematics, and each systematic's type, explicit `binning=`, knobvals, restrict,
+scale/inflate/`smooth=` and other stored options, overlap attributes, and HistVar
+filenames, knobvals and histogram contents. Before 2026-12-07 pot/scale/filename, type,
+knobvals, restrict and the HistVar inputs were missing, so editing them reused stale
+caches silently. **Not hashed**: anything in `<model>` (tags, options, priors, template
+parameters), `<correlation>`, prior/center, plotname/tag, plot flags (`plot=` — but a
+missing matrix is refused), the fit variable choice, files newly matching a wildcard, MC
+ROOT file contents, and *code changes*. A hash mismatch is an ERROR: re-run `process` (or change
 the tag). `--force` loads anyway. The `process` subcommand always rebuilds, hash match or
 not — it is the way to refresh caches after a code fix or a change the hash can't see.
 

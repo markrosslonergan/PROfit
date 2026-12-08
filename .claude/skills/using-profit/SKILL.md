@@ -171,7 +171,7 @@ plus a troubleshooting table by symptom/error: `references/gotchas.md`.
    PROfit update that fixes physics, old `_prop/_syst.bin`, FC.root, `fc-adaptive`
    `_mesh/_bank/_brazil.bin` and PROjector constraints still load silently. Two cases:
    - **Caches** (`_prop/_syst.bin`) are stale after code fixes to processing, new files
-     matching a wildcard, or edited HistVar histograms → re-run the `process`
+     matching a wildcard, or a MC ROOT file edited in place → re-run the `process`
      subcommand (it always rebuilds).
    - **Results/artifacts** (FC.root, AFC `.bin`, PROjector constraints) are stale after
      physics code fixes or any change to `<model>` (tag, attributes, `<prior>`s),

@@ -150,8 +150,8 @@ PROfit -x cfg.xml -t T -o afc --seed 407 -n 8 $AFC --mode brazil --n-pe-min 25 -
   are found by `-o`). Re-running `init-bank` adds PEs (capped by `--n-pe-max`, default
   5000); `--update-layer`/`--update-only-layer` target levels. Re-running `brazil` appends
   throws to the archive.
-- **Always pass `--mode` and check its spelling.** Without it the mode is `init-bank`; an
-  unrecognised mode only warns and runs `build-mesh`, overwriting `T_afc_mesh.bin`.
+- **Always pass `--mode`.** Without it the mode is `init-bank`. An unknown mode is refused
+  (builds before 2026-12-07 warned and ran `build-mesh`, overwriting `T_afc_mesh.bin`).
 - **`--n-pe-min` [default 50] matters at every classifying stage** (`asimov`, `brazil`,
   `merge-brazil`): a cell needs max(10, n-pe-min) PEs to be decidable. Pass the value the
   bank was built with, or cells holding fewer PEs than that (level 0 first) are undecidable.

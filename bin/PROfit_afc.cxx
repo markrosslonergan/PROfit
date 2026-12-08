@@ -7,16 +7,15 @@ void run_afc(const PROconfig &config, const PROpeller &prop, PROmetric &metric, 
     else if (options.afc_mode_str == "print-bank") acfg.mode = PROfit::AdaptiveFCMode::PrintBank;
     else if (options.afc_mode_str == "asimov")     acfg.mode = PROfit::AdaptiveFCMode::Asimov;
     else if (options.afc_mode_str == "brazil")     acfg.mode = PROfit::AdaptiveFCMode::Brazil;
-    else if (options.afc_mode_str == "classify")   acfg.mode = PROfit::AdaptiveFCMode::Classify;
     else if (options.afc_mode_str == "merge-mesh") acfg.mode = PROfit::AdaptiveFCMode::MergeMesh;
     else if (options.afc_mode_str == "merge-bank") acfg.mode = PROfit::AdaptiveFCMode::MergeBank;
     else if (options.afc_mode_str == "merge-brazil") acfg.mode = PROfit::AdaptiveFCMode::MergeBrazil;
     else if (options.afc_mode_str == "brazil-cleanup") acfg.mode = PROfit::AdaptiveFCMode::BrazilCleanup;
     else if (options.afc_mode_str == "print-mesh") acfg.mode = PROfit::AdaptiveFCMode::PrintMesh;
     else {
-        log<LOG_WARNING>(L"%1% || fc-adaptive: unknown --mode '%2%', defaulting to build-mesh.")
-            % __func__ % options.afc_mode_str.c_str();
-        acfg.mode = PROfit::AdaptiveFCMode::BuildMesh;
+        // The CLI already restricts --mode; this guards any other caller.
+        log<LOG_ERROR>(L"%1% || fc-adaptive: unknown --mode '%2%'.") % __func__ % options.afc_mode_str.c_str();
+        exit(EXIT_FAILURE);
     }
     acfg.n_throws = options.afc_n_throws;
     if (options.afc_prepass_initial.size() == 1) {

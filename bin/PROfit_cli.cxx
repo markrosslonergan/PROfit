@@ -261,7 +261,7 @@ PROpt::PROpt(int argc, char **argv) {
             "Typical workflow: build-mesh -> init-bank -> print-bank / asimov -> brazil.");
         afc_command->add_option("--mode", afc_mode_str,
             "Pipeline mode: build-mesh, init-bank, print-bank, asimov, brazil, merge-mesh, merge-bank, "
-            "merge-brazil, brazil-cleanup, print-mesh. Always pass it: an unrecognised mode runs build-mesh. "
+            "merge-brazil, brazil-cleanup, print-mesh (anything else is refused). "
             "build-mesh: Wilks prepass -> <tag>_mesh.bin + diagnostic PDFs. "
             "init-bank: requires <tag>_mesh.bin, generates <tag>_bank.bin. "
             "print-bank: load <tag>_bank.bin and write summary PDFs. "
@@ -275,7 +275,9 @@ PROpt::PROpt(int argc, char **argv) {
             "bitwise-duplicate throws from same---seed runs are dropped). "
             "brazil-cleanup: mesh densified at the Brazil +-2sigma contours -> <tag>_cleanup_mesh.bin. "
             "print-mesh: plot <tag>_mesh.bin (or --merge-input mesh files) as PDFs.")
-            ->default_str("init-bank");
+            ->default_str("init-bank")
+            ->check(CLI::IsMember({"build-mesh", "init-bank", "print-bank", "asimov", "brazil",
+                                   "merge-mesh", "merge-bank", "merge-brazil", "brazil-cleanup", "print-mesh"}));
         afc_command->add_option("--merge-input", afc_merge_inputs,
             "Input artifact filenames for merge-mesh / merge-bank / merge-brazil "
             "(repeatable; glob patterns like 'run*_mesh.bin' are expanded). Output "

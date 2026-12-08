@@ -174,8 +174,8 @@ Runs the global fit first, then scans every parameter (physics and each spline).
 ### `fc-adaptive`
 `--mode`: `build-mesh` | `init-bank` | `print-bank` | `print-mesh` | `asimov` | `brazil` |
 `merge-mesh` | `merge-bank` | `merge-brazil` | `brazil-cleanup`. Default `init-bank`
-(older `--help` shows `build-mesh`). Always pass `--mode` and check the spelling: an
-unknown mode only warns and runs build-mesh, overwriting `TAG_OUT_mesh.bin`.
+(older `--help` shows `build-mesh`). Always pass `--mode`. Since 2026-12-07 an unknown mode
+is refused at once; older builds only warned and ran build-mesh, overwriting `TAG_OUT_mesh.bin`.
 
 | Option | Meaning |
 |---|---|
