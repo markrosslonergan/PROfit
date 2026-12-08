@@ -528,8 +528,8 @@ The `<allowlist>` attributes:
   start) to suppress MC statistical fluctuations, e.g. in DetVars. Each
   subchannel is smoothed separately, keeping its rate change; ratios never go
   negative. Applies to `spline`, `spline_to_covariance` and `hist1d/2d`, not
-  `spline_cross_quad` members. Part of the config hash: re-run `process` after
-  changing it.
+  `spline_cross_quad` members. Applied when the systematics are built on every
+  run, so changing it needs no re-`process`.
 
 ### Freeing a whole distribution bin-by-bin: `binned_unconstrained`
 

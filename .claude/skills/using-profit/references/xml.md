@@ -177,7 +177,7 @@ Common attributes:
 | `apply_to_subchannel="regex"` | restrict ANY type to matching subchannels (non-matching: response exactly 1 / zero cov rows). The per-detector mechanism (`"_ICARUS_"`): the weight branch is only required (or read) in MCFiles that fill a matching subchannel, so the other detector's files need not carry it. Keyed by subchannel: cannot exempt one of two files sharing a subchannel (use `incl_systematics="false"`). Zero matches is fatal |
 | `include_only_weights="1,3"` | build this systematic's universes with only those `weight_N` factors (e.g. keep a CV tune already inside the universe weights out). Only `spline`, `spline_to_covariance`, `explicit_spline`, `spline_cross_quad` and `<DetVarSection>` use it; other types silently ignore it |
 | `inflate=` | scale the response |
-| `smooth="sigma"` | Gaussian smoothing (in bins) of variation/CV ratios per subchannel (spline, spline_to_covariance, hist1d/2d) — for MC-noisy DetVars. Hashed |
+| `smooth="sigma"` | Gaussian smoothing (in bins) of variation/CV ratios per subchannel (spline, spline_to_covariance, hist1d/2d) — for MC-noisy DetVars. Applied at run time: not hashed, no re-`process` needed |
 | `num_decomp_knobs`, `include_resid_cov` | eigenmode decomposition controls, both optional (a mode becomes a knob above 1e-4 of the largest eigenvalue; nothing is dropped unless `include_resid_cov="false"`, which warns) |
 | `scale_range`, `sources`, `splines`, `mirror`, `xvar`, `yvar`, `filename`, `weights` | type-specific, see table above |
 
@@ -346,12 +346,14 @@ n_L × n_E global bins × components × reco bins — 200×20 OOMs).
 structure, bin edges, `<detector pot>`, each `<MCFile>`'s filename (pattern as written),
 treename, pot, scale, maxevents and partial_load_frac, branch weights/variables/model_rule/
 incl_systematics, and each systematic's type, explicit `binning=`, knobvals, restrict,
-scale/inflate/`smooth=` and other stored options, overlap attributes, and HistVar
+scale/inflate and other stored options, overlap attributes, and HistVar
 filenames, knobvals and histogram contents. Before 2026-12-07 pot/scale/filename, type,
 knobvals, restrict and the HistVar inputs were missing, so editing them reused stale
 caches silently. **Not hashed**: anything in `<model>` (tags, options, priors, template
-parameters), `<correlation>`, prior/center, plotname/tag, plot flags (`plot=` — but a
-missing matrix is refused), the fit variable choice, files newly matching a wildcard, MC
+parameters), `<correlation>`, prior/center, plotname/tag, `smooth=`, plot flags (`plot=` —
+but a missing matrix is refused), the settings of systematics `process` does not build
+(`covariance_to_spline_uniform`, the MC-stat entry, DetVar systematics: their inputs are in
+the separate DetVar hash), the fit variable choice, files newly matching a wildcard, MC
 ROOT file contents, and *code changes*. A hash mismatch is an ERROR: re-run `process` (or change
 the tag). `--force` loads anyway. The `process` subcommand always rebuilds, hash match or
 not — it is the way to refresh caches after a code fix or a change the hash can't see.

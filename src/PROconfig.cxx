@@ -3357,7 +3357,7 @@ uint32_t PROconfig::CalcHash() const{
     // Every XML input that process bakes into the caches (_prop.bin, _syst.bin, and for a
     // data config _data.bin) must be in here, or editing it silently reuses a stale cache.
     // Inputs read fresh on every run (<model>, <correlation>, prior/center/prior_type,
-    // plotname, tag, mirror, plot=) are left out, so editing them needs no re-process.
+    // plotname, tag, mirror, plot=, smooth=) are left out, so editing them needs no re-process.
     // Numbers at full precision with separators, so a 7th-digit change is not lost.
     unique_string << std::setprecision(std::numeric_limits<double>::max_digits10);
     auto vecToString = [](const auto& vec) -> std::string {
@@ -3367,6 +3367,21 @@ uint32_t PROconfig::CalcHash() const{
             oss << v << ",";
         }
         return oss.str();
+    };
+
+    // A systematic's settings matter only if process builds it into _syst.bin.
+    // covariance_to_spline_uniform and mcstat entries are assembled by PROsyst at run time.
+    // DetVar systematics are kept out of the allowlist and rebuilt from _detvar_props.bin on
+    // every run (CalcDetVarHash covers their inputs), unless their type is one PROcreate
+    // builds straight from the type map. Names outside the type map (derived entries) count.
+    const std::set<std::string> allowlisted(m_mcgen_variation_allowlist.begin(), m_mcgen_variation_allowlist.end());
+    const std::set<std::string> built_from_type_map = {"flat", "norm", "norm_to_covariance", "binned_unconstrained",
+        "external_covariance", "external_covariance_to_spline", "hist1d", "hist2d", "explicit_spline"};
+    auto baked = [&](const std::string& name) {
+        auto it = m_mcgen_variation_type_map.find(name);
+        if (it == m_mcgen_variation_type_map.end()) return true;
+        if (it->second == "covariance_to_spline_uniform" || it->second == "mcstat") return false;
+        return allowlisted.count(name) > 0 || built_from_type_map.count(it->second) > 0;
     };
 
     unique_string << vecToString(m_fullnames);
@@ -3381,10 +3396,8 @@ uint32_t PROconfig::CalcHash() const{
         for (const auto& vec2 : vec)
             unique_string << vecToString(vec2);
 
-    for (const auto& vec : m_mcgen_eventweight_branch_names) 
-        unique_string << vecToString(vec);
-
-    unique_string << vecToString(m_mcgen_variation_allowlist);
+    for (const auto& name : m_mcgen_variation_allowlist)
+        if (baked(name)) unique_string << name << ",";
 
     // Overlap matching keys are recorded at process time (<tag>_overlap_mc.bin / the data
     // overlap file). Unflagged files append nothing, so existing hashes are unchanged.
@@ -3395,27 +3408,27 @@ uint32_t PROconfig::CalcHash() const{
     // apply_to_subchannel wildcards change which bins a systematic populates in the
     // cached SystStructs; empty map appends nothing so pre-existing hashes are unchanged.
     for (const auto& [sysname, pattern] : m_mcgen_variation_apply_to_subchannel)
-        unique_string << sysname << "->" << pattern;
+        if (baked(sysname)) unique_string << sysname << "->" << pattern;
     // binned_unconstrained: the cached SystStruct carries the binning, matched bins and
     // scale range, so all three must invalidate the cache. Empty maps append nothing.
     for (const auto& [sysname, range] : m_mcgen_variation_scale_range)
-        unique_string << sysname << "~" << range.first << "," << range.second;
-    for (const auto& [sysname, children] : m_mcgen_variation_children)
+        if (baked(sysname)) unique_string << sysname << "~" << range.first << "," << range.second;
+    // spline_cross_quad groups also live in this map, but PROsyst reads their members at run time.
+    for (const auto& [sysname, children] : m_mcgen_variation_children) {
+        auto type_it = m_mcgen_variation_type_map.find(sysname);
+        if (type_it == m_mcgen_variation_type_map.end() || type_it->second != "binned_unconstrained") continue;
         unique_string << sysname << "#" << children.size() << "@" << m_mcgen_variation_binning_map.at(sysname);
+    }
     // scale= multiplies the universe weights at fill time and inflate= is stored in the
     // cached SystStruct, so editing either must invalidate _syst.bin. Empty maps append nothing.
     for (const auto& [sysname, s] : m_mcgen_variation_scale)
-        unique_string << sysname << "*" << s;
+        if (baked(sysname)) unique_string << sysname << "*" << s;
     for (const auto& [sysname, f] : m_mcgen_variation_inflate)
-        unique_string << sysname << "^" << f;
-    // smooth="0" == no attribute, so only nonzero widths are hashed (old hashes stay valid).
-    for (const auto& [sysname, w] : m_mcgen_variation_smooth)
-        if (w > 0.0f) unique_string << sysname << "~s" << w;
+        if (baked(sysname)) unique_string << sysname << "^" << f;
 
     for(const auto& vec: m_branch_variables){
         for(const auto& br: vec){
-            unique_string << br->associated_hist << br->associated_systematic << br->model_rule
-                          << "|cv" << br->central_value << "|is" << br->include_systematics;
+            unique_string << br->associated_hist << br->model_rule << "|is" << br->include_systematics;
             for(const auto& v: br->variable_names){
                 unique_string << v;
             }
@@ -3432,19 +3445,19 @@ uint32_t PROconfig::CalcHash() const{
                       << "|" << m_mcgen_partial_load_frac[fid] << "|" << vecToString(m_mcgen_file_friend_treename_map[fid]);
 
     // Systematic settings stored in the cached SystStructs.
-    for (const auto& [name, type] : m_mcgen_variation_type_map) unique_string << "type:" << name << "=" << type << "|";
+    for (const auto& [name, type] : m_mcgen_variation_type_map) if (baked(name)) unique_string << "type:" << name << "=" << type << "|";
     // Explicit binning="varN" only: the default follows the fit variable, which is not hashed
     // on purpose (switching it needs no re-process; norm_binning_check warns instead).
-    for (const auto& name : m_mcgen_variation_binning_explicit) unique_string << "bin:" << name << "=" << m_mcgen_variation_binning_map.at(name) << "|";
-    for (const auto& [name, k] : m_mcgen_variation_knobval_override) unique_string << "knobs:" << name << "=" << vecToString(k) << "|";
-    for (const auto& [name, f] : m_mcgen_variation_external_filename_map) unique_string << "file:" << name << "=" << f << "|";
-    for (const auto& [name, w] : m_mcgen_explicit_weights) unique_string << "weights:" << name << "=" << vecToString(w) << "|";
-    for (const auto& [name, xy] : m_mcgen_variation_histaxisvars_map) unique_string << "axes:" << name << "=" << xy[0] << "," << xy[1] << "|";
-    for (const auto& [name, on] : m_mcgen_variation_force_0_cv) unique_string << "f0cv:" << name << "=" << on << "|";
-    for (const auto& [name, w] : m_mcgen_variation_include_only_weights) unique_string << "only:" << name << "=" << vecToString(w) << "|";
-    for (const auto& [name, r] : m_mcgen_variation_restrict) unique_string << "restrict:" << name << "=" << r.first << "," << r.second << "|";
-    for (const auto& [name, n] : m_mcgen_variation_num_decomp_knobs) unique_string << "nknobs:" << name << "=" << n << "|";
-    for (const auto& [name, on] : m_mcgen_variation_include_resid_cov) unique_string << "resid:" << name << "=" << on << "|";
+    for (const auto& name : m_mcgen_variation_binning_explicit) if (baked(name)) unique_string << "bin:" << name << "=" << m_mcgen_variation_binning_map.at(name) << "|";
+    for (const auto& [name, k] : m_mcgen_variation_knobval_override) if (baked(name)) unique_string << "knobs:" << name << "=" << vecToString(k) << "|";
+    for (const auto& [name, f] : m_mcgen_variation_external_filename_map) if (baked(name)) unique_string << "file:" << name << "=" << f << "|";
+    for (const auto& [name, w] : m_mcgen_explicit_weights) if (baked(name)) unique_string << "weights:" << name << "=" << vecToString(w) << "|";
+    for (const auto& [name, xy] : m_mcgen_variation_histaxisvars_map) if (baked(name)) unique_string << "axes:" << name << "=" << xy[0] << "," << xy[1] << "|";
+    for (const auto& [name, on] : m_mcgen_variation_force_0_cv) if (baked(name)) unique_string << "f0cv:" << name << "=" << on << "|";
+    for (const auto& [name, w] : m_mcgen_variation_include_only_weights) if (baked(name)) unique_string << "only:" << name << "=" << vecToString(w) << "|";
+    for (const auto& [name, r] : m_mcgen_variation_restrict) if (baked(name)) unique_string << "restrict:" << name << "=" << r.first << "," << r.second << "|";
+    for (const auto& [name, n] : m_mcgen_variation_num_decomp_knobs) if (baked(name)) unique_string << "nknobs:" << name << "=" << n << "|";
+    for (const auto& [name, on] : m_mcgen_variation_include_resid_cov) if (baked(name)) unique_string << "resid:" << name << "=" << on << "|";
     unique_string << "deny:" << vecToString(m_mcgen_variation_denylist) << "|";
 
     // HistVar inputs, including the histogram contents (read while parsing), so editing a
