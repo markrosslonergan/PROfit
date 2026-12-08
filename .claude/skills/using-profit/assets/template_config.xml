@@ -54,6 +54,8 @@
     <friend treename="events/multisimTree"/>
     <friend treename="events/variationTree"/>
     <!-- one <variable> per <bins>, IN THE SAME ORDER; weight_N factors multiply -->
+    <!-- The numbers in weight_2 (5*, 0.2*, ...) are the fake sample's own exposure factors.
+         In a real config keep exposure in pot= (and scale=), not in weight_N. -->
     <branch associated_subchannel="nu_ND_nue_intrinsic" model_rule="0"
             weight_1="(category == 0)" weight_2="5*mcweight">
         <variable>reco_visible_energy</variable>
@@ -156,7 +158,7 @@
 
 <!-- ======================= Systematics ======================= -->
 <!-- binning= omitted: splines follow the fitting variable (as frozen at `process` time).
-     tag= groups systematics for plots and --syst-list/--exclude-systs. -->
+     tag= groups systematics for plots and for the syst-list/exclude-systs options. -->
 <variation_list>
     <allowlist type="mcstat" plotname="MC Stats" tag="other">MCStat</allowlist>
 
@@ -178,8 +180,10 @@
     <allowlist type="norm" plotname="FiducialVol_FD" tag="other">nu_FD:0.01</allowlist>
     <!-- incl_systematics="false" (cosmic) subchannels ignore every weight-based systematic,
          INCLUDING type="norm": give them a norm_to_covariance (fully correlated, marginalised)
-         or a flat (bin-uncorrelated) instead. -->
-    <allowlist type="norm_to_covariance" plotname="CosmicNorm" tag="other">_cosmic:0.05</allowlist>
+         or a flat (bin-uncorrelated) instead. One entry per detector: each entry is 100%
+         correlated across everything it matches, and ND and FD cosmics are independent. -->
+    <allowlist type="norm_to_covariance" plotname="CosmicNorm_ND" tag="other">nu_ND_.*_cosmic:0.05</allowlist>
+    <allowlist type="norm_to_covariance" plotname="CosmicNorm_FD" tag="other">nu_FD_.*_cosmic:0.05</allowlist>
 </variation_list>
 
 <!-- Optional: correlated priors between spline/norm systematics (not with PROjector)

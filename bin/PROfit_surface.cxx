@@ -263,7 +263,7 @@ void run_surface(float &global_fit_chi2, Eigen::VectorXf &global_fit_result, con
             // TODO: Check that axes and labels are the same
             TH2D *surf = fin.Get<TH2D>("brazil_throw_surf_0");
             if(!surf) {
-                log<LOG_ERROR>(L"%1% || Could not find a TH2D called 'surf' in the file %2%. Skipping this file.")
+                log<LOG_ERROR>(L"%1% || Could not find a TH2D called 'brazil_throw_surf_0' in the file %2%. Skipping this file.")
                     % __func__ % in.c_str();
                 continue;
                 //return EXIT_FAILURE;

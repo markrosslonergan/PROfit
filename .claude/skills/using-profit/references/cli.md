@@ -25,8 +25,9 @@ PROfit -x cfg.xml -t TAG [GLOBAL OPTIONS] SUBCOMMAND [SUBCOMMAND OPTIONS]
 
 - Global options must precede the subcommand; subcommand options follow it.
 - Several subcommands can be chained in one call (`... global surface ...`); they run
-  in a fixed internal order (plot → global → profile → surface → fc → …) sharing one
-  global fit. Separate invocations are easier to reason about.
+  in a fixed internal order (plot → global → profile → surface → fc → …). `profile` and
+  `fc` run their own global fit; `surface` reuses an earlier best-fit point but not its
+  harmonic seeds. Separate invocations are easier to reason about.
 - `-x` is required for everything, even `proletariat` (which only stages files).
 - Exit code is non-zero on fatal configuration errors ("Invalid configuration").
 
@@ -43,7 +44,7 @@ PROfit -x cfg.xml -t TAG [GLOBAL OPTIONS] SUBCOMMAND [SUBCOMMAND OPTIONS]
 | `-w,--file-verbosity 1-4` | log-file verbosity (use `-w 3` to keep INFO when `-v 1`) |
 | `-b,--progress` | progress bars (messy with high verbosity) |
 | `-n,--nthread N` [1] | threads for fits/scans/FC/MCMC/process |
-| `-m,--max N` | truncate MC event loop (quick tests only) |
+| `-m,--max N` | unused; limit events with `<MCFile maxevents=>` or `partial_load_frac=` |
 | `-s,--seed N` [-1 = hardware RNG] | global seed; `-n 1 --seed N` ⇒ bit-reproducible |
 | `--required-version vX.Y.Z` | refuse to run on another version (a `-dev` build only matches its full `-dev` string) |
 | `--config FILE` | TOML/INI run card (section 4) |
@@ -59,7 +60,7 @@ PROfit -x cfg.xml -t TAG [GLOBAL OPTIONS] SUBCOMMAND [SUBCOMMAND OPTIONS]
 | `--inject-data NAME VAL …` | reweight *real* data with the data config's own `<model>` (needs `<data inherit_model="true">` or a `<model>` inside `<data>`); not with fc/fc-adaptive |
 | `--poisson-throw` | Poisson-fluctuate the fake data |
 | `--pseudo-experiment` | full FC-style toy: spline prior throw + covariance shift at the toy's own prediction + Poisson. Splines named in `--inject-systs` are held. Excluded systematics are still thrown into the data (pull distributions widen by design) |
-| `-d,--data FILE` | separate data XML/file (plot subcommand) |
+| `-d,--data FILE` | real data from a separate data XML, for every subcommand (wins over an embedded `<data>`) |
 | `--use-fake-data` | ignore real data (embedded `<data>` or `-d`) |
 | `--scale PATTERN FACTOR …` | scale POT of matching subchannels at run time (exposure projections). Caveat: only events inside variable 0's range are scaled |
 
@@ -67,13 +68,13 @@ PROfit -x cfg.xml -t TAG [GLOBAL OPTIONS] SUBCOMMAND [SUBCOMMAND OPTIONS]
 | Option | Meaning |
 |---|---|
 | `--syst-list NAMES…` | use only these systematics (XML name, plotname or tag; parents expand to children). MC-stat only if listed |
-| `--exclude-systs NAMES…` | drop these; MC-stat kept unless named (`MCStat`) |
+| `--exclude-systs NAMES…` | drop these; MC-stat kept unless named (the XML's `<allowlist type="mcstat">` name, e.g. `MCStat`) |
 | `--fix NAMES…` | pin physics or spline params at CV (exact names; spline children like `free_flux_bin3`, `X_decomp_knob_0`) |
 | `--syst-only` | pin all physics (nuisance-only fit) |
-| `--statonly` | no systematics at all |
-| `--shapeonly` / `--shape-only` | shape-only analysis (statistics.md §4); implies `--area-norm` |
-| `--rateonly` | single-bin rate analysis (breaks a 2D fit variable) |
-| `--fit-variable N` | fit variable index (overrides `fit="true"`; no re-process) |
+| `--statonly` | `surface` only (incl. its Brazil throws): stat-only scan → `statonly_surface.txt`; ignored by every other subcommand |
+| `--shapeonly` / `--shape-only` | shape-only analysis (statistics.md §3); implies `--area-norm` |
+| `--rateonly` | single-bin rate analysis (breaks a 2D fit variable); rewrites the hashed bin edges, so `process` it under its own `-t` |
+| `--fit-variable N` | fit variable index (overrides `fit="true"`). Systematics without `binning=` stay on the variable fitted at `process` time — pass it to `process` too (SKILL.md gotcha 9) |
 | `--event-by-event` | oscillate per event (exact, much slower; drops the analytic gradient) |
 | `--syst-throws N` [500] | throws for spline→covariance conversions without closed form (visible-decay models, `spline_cross_quad`) |
 
@@ -85,7 +86,7 @@ PROfit -x cfg.xml -t TAG [GLOBAL OPTIONS] SUBCOMMAND [SUBCOMMAND OPTIONS]
 | `--lndet` | add ln det M − ln det M(ref) (studies only) |
 | `--cov-reference NAME VAL …` | reference point: physics physical units, splines σ |
 | `--cov-reference-file TAG_OUT_global_fit.txt` | reference from an earlier fit (fit-space values as written); `--cov-reference` pairs override |
-| `-p,--preset GLOBAL [SCAN]` | presets; one value sets both. Defaults `grad-good grad-fast` (fall back to `good fast` with `--event-by-event` or LBL_3nu models) |
+| `-p,--preset GLOBAL [SCAN]` | presets; one value sets both. Defaults `grad-good grad-fast` (fall back to `good fast` with `--event-by-event` or a model without a closed-form gradient: `LBL_3nu-*`, `SBL_3+1+decay_vis1/vis2`) |
 | `--fit-options KEY VAL …` | global-fit knobs (section 6) |
 | `--scan-fit-options KEY VAL …` | scan-fit knobs (profile/surface/FC fits) |
 | `--fit-help` | annotated list of all fit knobs (needs any `-x`) |
@@ -155,8 +156,8 @@ Runs the global fit first, then scans every parameter (physics and each spline).
 | `--amr-initial N` [10], `--amr-levels L` [3] | coarse grid; effective resolution N·2^L along contours |
 | `--amr-delta D` [0.5] | refine cells within D of a level |
 | `--amr-levels-chi2 V…` [5.99] | target Δχ² levels, e.g. `2.30 4.61 5.99 11.83` |
-| `--curve-mode y0 x0 y1 x1` | PROcurve: straight path in scan space (log10 on log axes) from (x0,y0) to (x1,y1) — note **y first**; pulls along it; `-g` = points |
-| `--brazil-band` (+ `--n-brazil-throws N` [1000], `--stat-throws`, `--single-throw`, `--only-throw`, `--from-many FILES…`) | Wilks sensitivity throws; output for external band making |
+| `--curve-mode y0 x0 y1 x1` | PROcurve: straight path in fit space (log10 where the parameter is log10) from (x0,y0) to (x1,y1) — note **y first**; pulls along it; `-g` = points |
+| `--brazil-band` (+ `--n-brazil-throws N` [1000], `--stat-throws`, `--single-throw`, `--only-throw`, `--from-many FILES…`) | Wilks sensitivity throws on the dense `-g` grid (even with `--surface-amr`); output for external band making. `--from-many` reads only `brazil_throw_surf_0` of each file, so split jobs use `--single-throw --only-throw` with their own `--seed`/`-o` |
 
 ### `fc`
 | Option | Meaning |
@@ -172,7 +173,10 @@ Runs the global fit first, then scans every parameter (physics and each spline).
 
 ### `fc-adaptive`
 `--mode`: `build-mesh` | `init-bank` | `print-bank` | `print-mesh` | `asimov` | `brazil` |
-`merge-mesh` | `merge-bank` | `merge-brazil` | `brazil-cleanup`.
+`merge-mesh` | `merge-bank` | `merge-brazil` | `brazil-cleanup`. Default `init-bank`
+(older `--help` shows `build-mesh`). Always pass `--mode` and check the spelling: an
+unknown mode only warns and runs build-mesh, overwriting `TAG_OUT_mesh.bin`.
+
 | Option | Meaning |
 |---|---|
 | `--xvar --yvar --xlo --xhi --ylo --yhi --logx/--linx --logy/--liny` | axes (same defaults as surface — set them) |
@@ -187,7 +191,7 @@ Runs the global fit first, then scans every parameter (physics and each spline).
 | `--cl V…` [0.683 0.90 0.954] | target CLs as **fractions**; values > 1 are clamped to 1 (`--cl 90` = 100%) |
 | `--n-brazil-throws N` [100] | brazil pseudo-experiments, generated at the `-i` truth (default no oscillation); re-running appends to the archive |
 | `--stat-only-throws` | Poisson-only toys |
-| `--profile-params Z…` | profile construction (same list on every stage) |
+| `--profile-params Z…` | profile construction (same list on every stage). With > 2 physics parameters every non-axis one must be listed here or `--fix`'d, else fatal |
 | `--legacy-nuisance-pin` | reproduce pre-v3.1 banks that pinned non-axis physics at defaults |
 | `--merge-input FILES/GLOBS…` | inputs for merge-*/print-mesh |
 | `--cleanup-quantiles` [0.025 0.975], `--cleanup-halo` [1] | brazil-cleanup |
@@ -203,8 +207,8 @@ supported one.
 `-N,--n N` [1000] base count; `--tests` letters a..r or groups `fillspectra, metric,
 metricgrad, fit, pseudo, collapse, mcmc, all` (timing) and opt-in checks `gradcheck`
 (o), `gradmodes` (p, + `--grad-presets`, `--throw-systs`, `--throw-phys`),
-`priorthrow` (q), `cov2spline` (r). Greppable lines: `[SCALETEST]`, `[GRADBENCH]`,
-`[PRIORTHROW]`, `[COV2SPLINE]`.
+`priorthrow` (q), `cov2spline` (r). Greppable lines: `[SCALETEST]`, `[GRADCHECK]`,
+`[GRADBENCH]`, `[PRIORTHROW]`, `[COV2SPLINE]`.
 
 ### `proletariat` (grid staging/submission; runs before XML parsing)
 `--script FILE` (required), `-N,--n-jobs` [2], `--lifetime` [2d; 3d max on FermiGrid],
@@ -213,14 +217,16 @@ metricgrad, fit, pseudo, collapse, mcmc, all` (timing) and opt-in checks `gradch
 `--resource-provides`, `--lines` (replaces defaults), `--jobsub-arg` (append raw),
 `--profit-bin`, `--backend jobsub|slurm` (slurm is a stub). Auto-bundles from cwd:
 `TAG_prop.bin`, `TAG_syst.bin`, `TAG_data.bin`, overlap files, `TAG_OUT_mesh.bin`,
-`TAG_OUT_bank.bin`.
+`TAG_OUT_bank.bin`. Not bundled — pass with `--input`: `TAG_detvar_props.bin`,
+PROjector constraint files, `--cov-reference-file` files.
 
 ### `protest`
 Developer scratch pad. Ignore.
 
 ## 4. Run cards (`--config`)
 
-TOML (or INI). Keys are long option names without dashes; flags take `true/false`;
+TOML (or INI). Keys are long option names without the leading `--`, inner hyphens kept
+(`file-verbosity`; `file_verbosity` is silently ignored); flags take `true/false`;
 multi-value options take arrays. Global options at the top, subcommand options under
 `[subcommand]` — **a `[subcommand]` section also runs that subcommand**. Command-line
 values override the file. **Misspelled keys are silently ignored** (`nthreads = 8`
@@ -234,10 +240,10 @@ and nthread actually used. Example: `assets/run_card_example.toml`.
 | process | `TAG_prop.bin`, `TAG_syst.bin` (+ `_data.bin`, `_detvar_props.bin`, `_overlap_mc.bin`, `_overlap_data.bin`) |
 | plot | `PROplot_Variable_<i>_CV.pdf`, `_ErrorBand.pdf`, `PROplot_Osc.pdf` (with `-i`), `PROplot_Spline.pdf` (`--with-splines`), `PROplot_Covar.pdf` (`--with-covar`), `fractional_systematics.pdf`, `ratio_fractional_systematics.pdf`, `PROplot.root` |
 | global | `global_fit.txt`, `PROglobal_hists.pdf`, `PROglobal_postfit_posteriors.pdf`, `PROglobal_postfit_correlation_matrix_nuisance_only.pdf`, `PROglobal_postfit_covariance_pulls.pdf`, `PROglobal_postfit_pull_distributions.pdf`, `PROglobal_postfit_band_mcmc_autocorrelation.pdf`, `PROglobal_Harmonic_Scan.pdf`, `PROglobal.root`; with `--mcmc-correlations` also `PROglobal_postfit_correlation_matrix.pdf`, `_corrmat_mcmc_autocorrelation.pdf`, `_mcmc_chain` TTree |
-| profile | `PROfile.pdf` (Δχ² per parameter), `PROfile_1sigma.pdf`, `_1sigma_detailed.pdf`, `PROfile_vertical_*.pdf`, `PROfile_points.txt`, `PROfile_hists.pdf`, post-fit PDFs as global, `PROfile.root`, `global_fit.txt` |
-| surface | `surface.txt` (dense) or `surface_amr.txt` + `amr_mesh.pdf` (AMR), `surf.root` (Δχ² TH2D + `BestFitTree`), `surface.pdf`, `PROcurve.pdf` (curve mode), `statonly_surface.txt` (`--statonly`), `global_fit.txt` |
+| profile | `PROfile.pdf` (Δχ² per parameter), `PROfile_1sigma.pdf`, `_1sigma_detailed.pdf`, `_1sigmaMCMC.pdf`, `PROfile_vertical_*.pdf`, `PROfile_points.txt`, `PROfile_hists.pdf`, post-fit PDFs as global, `PROfile.root`, `global_fit.txt` |
+| surface | `surface.txt` (dense) or `surface_amr.txt` + `amr_mesh.pdf` (AMR), `surf.root` (Δχ² TH2D + `BestFitTree`; with `--brazil-band` the TH2Ds `surf02 surf16 surf50 surf84 surf98` + `brazil_throw_surf_<i>`, nothing drawn), `surface.pdf`, `PROcurve.pdf` (curve mode, which exits before `global_fit.txt`), `statonly_surface.txt` (`--statonly`), `global_fit.txt` |
 | fc | `FC.root` (TTree + `fc_meta`), `FC.csv`, `FC_meta.txt` |
-| fc-adaptive | `mesh.bin`, `bank.bin`, `brazil.bin`, `brazil.root`, `cleanup_mesh.bin`, PDFs: `metamesh`, `throws`, `bank_summary`, `asimov_contour`, `asimov_verdict`, `brazil_band`, `bank_truth_<z>` (profile banks) |
+| fc-adaptive | `mesh.bin`, `bank.bin`, `brazil.bin`, `brazil.root`, `cleanup_mesh.bin`, `afc_slice1.root` (build-mesh), `asimov_contours.root` (contour TGraphs + per-cell `cells` TTree, physical units), PDFs: `metamesh`, `throws`, `bank_summary`, `bank_per_cell`, `asimov_contour`, `asimov_verdict`, `brazil_band`, `bank_truth_<z>` / `asimov_zhat_<z>` (profile banks) |
 | PROjector stage 1 | `PROjector_constraint.bin` |
 | proletariat | `grid_dir.tar` in cwd |
 

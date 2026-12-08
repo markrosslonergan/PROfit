@@ -5,11 +5,14 @@ Usage:
   fc_quantiles.py <tag>_<out>_FC.csv [more.csv ...] [--observed DCHI2] [--gof] [--dof N]
 
 Each CSV row is one toy universe: chi2_osc (free fit) and chi2_syst (fit with physics
-pinned at the tested point). The FC statistic is dchi2 = chi2_syst - chi2_osc; with
---gof (files from `fc --gof`) the statistic is chi2_syst itself. Several CSVs (e.g. from
-grid jobs with DISTINCT seeds) are pooled. Prints critical values at common CLs with
-order-statistic uncertainties, the matching Wilks values, and with --observed the
-empirical p-value (fraction of toys >= observed) with its binomial error.
+pinned at the tested point). The FC statistic is dchi2 = chi2_syst - chi2_osc. Files
+from `fc --gof` (every chi2_osc = -999, PROfit's "not fitted" value) are detected
+automatically, or forced with --gof: the statistic is then chi2_syst itself. Negative
+chi2 values (--lndet) are kept; like PROfit, every toy counts, only -999 and NaN are
+skipped. Several CSVs (e.g. from grid jobs with DISTINCT seeds) are pooled. Prints
+critical values at common CLs with order-statistic uncertainties, the matching Wilks
+values, and with --observed the empirical p-value (fraction of toys >= observed) with
+its binomial error.
 Pure Python.
 """
 import argparse
@@ -25,8 +28,11 @@ WILKS = {  # dof -> {CL: critical value}
 CLS = [0.6827, 0.90, 0.95, 0.9545, 0.99, 0.9973]
 
 
-def read(paths, gof):
-    vals = []
+NOT_FITTED = -999.0  # chi2_osc of every `fc --gof` toy (no free fit is run)
+
+
+def read(paths):
+    rows = []
     for p in paths:
         with open(p, newline="") as f:
             rd = csv.reader(f)
@@ -36,13 +42,21 @@ def read(paths, gof):
                 if not row or len(row) <= max(io, isy):
                     continue
                 try:
-                    co, cs = float(row[io]), float(row[isy])
+                    rows.append((float(row[io]), float(row[isy])))
                 except ValueError:
                     continue
-                if cs < 0 or (not gof and co < 0):
-                    continue  # failed fits are stored as negative sentinels
-                vals.append(cs if gof else cs - co)
-    return vals
+    return rows
+
+
+def statistic(rows, gof):
+    """Toy statistics; skipped = rows without a usable value (-999 or NaN)."""
+    vals = []
+    for co, cs in rows:
+        x = cs if gof else cs - co
+        if cs == NOT_FITTED or (not gof and co == NOT_FITTED) or math.isnan(x):
+            continue
+        vals.append(x)
+    return vals, len(rows) - len(vals)
 
 
 def quantile(sorted_v, q):
@@ -57,21 +71,29 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("csv", nargs="+")
     ap.add_argument("--observed", type=float)
-    ap.add_argument("--gof", action="store_true")
+    ap.add_argument("--gof", action="store_true",
+                    help="statistic = chi2_syst (auto-detected when every chi2_osc is -999)")
     ap.add_argument("--dof", type=int, default=2, help="Wilks dof to compare with (default 2)")
     args = ap.parse_args()
 
-    v = sorted(read(args.csv, args.gof))
+    rows = read(args.csv)
+    gof = args.gof or (bool(rows) and all(co == NOT_FITTED for co, _ in rows))
+    v, skipped = statistic(rows, gof)
+    v.sort()
     n = len(v)
     if n == 0:
         sys.exit("no valid toys read")
-    neg = sum(1 for x in v if x < -1e-3)
-    print(f"# {n} toys from {len(args.csv)} file(s); statistic = {'chi2_syst (GOF)' if args.gof else 'chi2_syst - chi2_osc'}")
+    neg = 0 if gof else sum(1 for x in v if x < -1e-3)
+    print(f"# {n} toys from {len(args.csv)} file(s); statistic = {'chi2_syst (GOF)' if gof else 'chi2_syst - chi2_osc'}"
+          f"{' (auto-detected: every chi2_osc = -999)' if gof and not args.gof else ''}")
+    if skipped:
+        print(f"# skipped {skipped} rows with no value (chi2 = -999 or NaN)"
+              f"{' - mixing --gof and FC files?' if not gof else ''}")
     if neg:
         print(f"# WARNING: {neg} toys with dchi2 < -1e-3: the free fit did worse than the pinned one "
               f"(weak global preset or multimodal fits) - consider a deeper -p")
     print(f"# mean {sum(v)/n:.3f}, median {quantile(v, 0.5):.3f}, max {v[-1]:.3f}")
-    if not args.gof:
+    if not gof:
         print(f"{'CL':>7} {'critical':>9} {'±(68%)':>8} {'PROfit-log':>10} {'toys beyond':>11} {'Wilks ' + str(args.dof) + 'dof':>11}")
         for cl in CLS:
             beyond = n * (1 - cl)

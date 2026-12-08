@@ -57,8 +57,8 @@ For Gaussian data −2 ln L = rᵀM⁻¹r + ln det M. The covariance metrics dro
   big systematics are splines. Effects: disappearance limits too strong, appearance
   fits pushed toward signal, toy medians/Brazil bands/pulls shifted; Asimov essentially
   unaffected; FC keeps coverage but loses power. Neyman removes only the stat half;
-  pearson is fully exposed. Seen in PROfit as a +0.56σ mean offset of ND-normalisation
-  spline pulls on null toys.
+  pearson is fully exposed. Likely the cause of the +0.56σ mean offset of
+  ND-normalisation spline pulls seen on null toys.
 - **`--fixed-cov` (alias `--frozen-cov`)**: the whole M (stat by the metric's own
   convention + syst) evaluated once at the reference and kept. Unbiased to first order,
   exact on Asimov, robust to a mis-sized covariance, faster (one Cholesky), analytic
@@ -97,7 +97,7 @@ per detector, **the ND/FD rate ratio carries no information** — usually most o
 νμ-disappearance power; decide if that is intended. Implies `--area-norm` for plots
 (bands become shape bands; ratio pages area-normalise each block). `spline_cross_quad`
 groups are not supported. `--area-norm` alone keeps an absolute fit (plots tagged
-"absolute χ²"). Old (pre-2026-09) shape-only results used a different, biased
+"absolute χ²"). Old (pre-2026-09-24) shape-only results used a different, biased
 convention — regenerate.
 
 ## 4. Degrees of freedom
@@ -114,7 +114,8 @@ count zero; neyman drops zero-data bins. Log line: `ndf = 100 bins - 2 phys - 0 
   thrown flat over `restrict`); `<correlation>` pairs or a PROjector constraint make
   them correlated (one prior covariance used by every metric's pull and every throw).
 - Throws of the prior (FC, fc-adaptive, brazil, `--pseudo-experiment`, pre-fit band)
-  use one sampler: pinned (`--fix`) splines keep their value; correlated blocks are
+  use one sampler: pinned (`--fix`) splines keep their value (`--pseudo-experiment`
+  runs before `--fix` and holds only `--inject-systs` splines); correlated blocks are
   drawn jointly from the conditional, with exact rejection against the boxes; a block
   with < 1e-3 acceptance is fatal. Validation: `scale-test --tests priorthrow`.
 - Physics priors: `<model><prior>` (models.md §6).
@@ -131,9 +132,13 @@ benign (30–45% of scan refinements throw).
   `grad-fast` scan): physics-only LHS, PSO effectively off, ~8/16/50/100 L-BFGS-B
   multistarts, deeper two warm-start nuisances. Classic `fast/good/overkill/sensitivity`
   LHS→PSO→L-BFGS-B are used automatically when the analytic gradient is unavailable
-  (`--event-by-event`, `LBL_3nu-*`). An explicit `-p` is always honoured.
+  (`--event-by-event`, `LBL_3nu-*`, `SBL_3+1+decay_vis1/vis2`). An explicit `-p` is
+  always honoured.
 - **Gradient** `--grad-mode`: `analytic` (default, exact incl. the dM/dθ term, ~1
-  evaluation) for binned neyman/pearson/CNP/poisson; `--event-by-event` falls back to
+  evaluation) for binned neyman/pearson/CNP/poisson — exact only for models with
+  closed-form probability derivatives; `LBL_3nu-*` and the visible-decay models
+  differentiate their probabilities by finite differences (h = 1e-3, badly scaled for
+  LBL Δm², see models.md §4); `--event-by-event` falls back to
   `central-lin` (pearson/CNP to `one-sided-full`). The lin (Gauss-Newton) modes drop a
   term that is *not* zero on fluctuated data — they can stop above the minimum.
   `central-full` is the FD gold standard for cross-checks. Pre-v3.0 numbers:
@@ -183,10 +188,12 @@ Wilks critical values Δχ²:
     for data and toys)? At the data's own best fit the p-value is too high by ~nphys dof.
   - 3-parameter models: `--profile-params z` = NOvA profile construction (z profiled in
     the statistic, toys at ẑ(μ) from the data; `--profile-truth inject` for fixed z).
-    Without it the 3D point is tested (3 dof).
+    Without it the 3D point is tested (3 dof). `fc-adaptive` refuses to run until every
+    non-axis physics parameter is in `--profile-params` or `--fix`'d.
   - `fc-adaptive`: concentrates toys near the contour (mesh + PE bank), gives the
     FC-corrected Asimov contour and an FC Brazil band (workflows.md).
-- Draw several CLs at once: `--amr-levels-chi2 2.30 4.61 5.99 11.83`.
+- Several Wilks levels in one `surface --surface-amr` pass:
+  `--amr-levels-chi2 2.30 4.61 5.99 11.83`.
 
 ## 9. Post-fit bands, constrained best fit, MCMC
 

@@ -1,5 +1,6 @@
 # PROfit run card: PROfit --config run_card_example.toml [overrides...]
-# Keys = long option names without dashes. Misspelled keys are SILENTLY ignored:
+# Keys = long option names without the leading "--", inner hyphens kept (file-verbosity,
+# not file_verbosity). Misspelled keys are SILENTLY ignored:
 # check the first log lines ("PROfit commandline input arguments") for what was used.
 # A [subcommand] section also RUNS that subcommand.
 
@@ -18,7 +19,7 @@ fixed-cov = true
 # cov-reference = ["sinsq2thme", 1e-10]
 preset   = ["grad-good", "grad-fast"]
 # inject = ["dmsq", 1, "sinsq2thme", 0.01]
-# exclude-systs = ["MCStat"]
+# exclude-systs = ["MCStat"]       # the XML's <allowlist type="mcstat"> name
 
 [surface]
 xvar = "sinsq2thme"

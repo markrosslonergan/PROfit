@@ -3,14 +3,17 @@
 
 Usage:
   surface_contours.py FILE [--levels 2.30 5.99] [--raster] [--raster-levels 2.71]
-                           [--png out.png] [--xlabel X] [--ylabel Y] [--linear]
+                           [--png out.png] [--xlabel X] [--ylabel Y]
+                           [--linear] [--linear-x] [--linear-y]
 
 FILE is either
   <tag>_<out>_surface.txt      dense grid: header, then "xval yval chi2 p0 p1 ...",
                                chi2 already Delta-chi2 from the global minimum;
   <tag>_<out>_surface_amr.txt  AMR mesh points: "x y delta_chi2 chi2_abs".
-x/y are in scan space (log10 on log axes); printed values are converted back with
-10**v unless --linear is given.
+x/y are in fit space: log10 where the PARAMETER is fitted in log10 (e.g. dmsq and the
+mixings of most SBL models), linear otherwise, whatever --logx/--linx was. Printed
+values are converted back with 10**v unless the parameter is linear: --linear (both),
+--linear-x or --linear-y (a mixed pair, e.g. a log10 mixing against a linear phase).
 
 Per y row (e.g. each dmsq), prints the x interval(s) where Delta-chi2 crosses each level
 (global-scan contour, 2 dof levels by default). --raster also prints the raster-scan
@@ -89,8 +92,11 @@ def main():
     ap.add_argument("--png")
     ap.add_argument("--xlabel", default="x")
     ap.add_argument("--ylabel", default="y")
-    ap.add_argument("--linear", action="store_true", help="axes are linear (values not log10)")
+    ap.add_argument("--linear", action="store_true", help="both parameters are linear (not fitted in log10)")
+    ap.add_argument("--linear-x", action="store_true", help="the x parameter is linear")
+    ap.add_argument("--linear-y", action="store_true", help="the y parameter is linear")
     args = ap.parse_args()
+    linx, liny = args.linear or args.linear_x, args.linear or args.linear_y
 
     pts, meta = read_surface(args.file)
     if not pts:
@@ -115,9 +121,9 @@ def main():
         for lv in args.levels:
             cs = crossings(xs, ds, lv)
             inside = [x for x, d in r if d < lv]
-            desc = ", ".join(f"{fmt(c, args.linear)}({k})" for c, k in cs) or ("all inside" if len(inside) == len(r) else "none")
+            desc = ", ".join(f"{fmt(c, linx)}({k})" for c, k in cs) or ("all inside" if len(inside) == len(r) else "none")
             parts.append(f"{lv:g}: {desc}")
-        print(f"y={fmt(y, args.linear)}  " + " | ".join(parts))
+        print(f"y={fmt(y, liny)}  " + " | ".join(parts))
 
     if args.raster:
         print("\n## Raster scan (per-row minimum, 1-dof levels) - a set of 1D limits, not a 2D region")
@@ -129,8 +135,8 @@ def main():
             parts = []
             for lv in args.raster_levels:
                 cs = [c for c, k in crossings(xs, ds, lv) if k == "up"]
-                parts.append(f"{lv:g}: x < {fmt(cs[0], args.linear)}" if cs else f"{lv:g}: no upper limit in range")
-            print(f"y={fmt(y, args.linear)}  row-min={rmin:.3g}  " + " | ".join(parts))
+                parts.append(f"{lv:g}: x < {fmt(cs[0], linx)}" if cs else f"{lv:g}: no upper limit in range")
+            print(f"y={fmt(y, liny)}  row-min={rmin:.3g}  " + " | ".join(parts))
 
     if args.png:
         try:
@@ -150,8 +156,8 @@ def main():
         cs = ax.tricontour(tri, d, levels=sorted(args.levels), colors=["w", "r", "k", "m"][: len(args.levels)])
         ax.clabel(cs, fmt={lv: f"{lv:g}" for lv in args.levels})
         fig.colorbar(cf, label="Δχ²")
-        ax.set_xlabel(args.xlabel + ("" if args.linear else " (log10)"))
-        ax.set_ylabel(args.ylabel + ("" if args.linear else " (log10)"))
+        ax.set_xlabel(args.xlabel + ("" if linx else " (log10)"))
+        ax.set_ylabel(args.ylabel + ("" if liny else " (log10)"))
         ax.set_title(args.file.split("/")[-1], fontsize=8)
         fig.tight_layout()
         fig.savefig(args.png, dpi=130)

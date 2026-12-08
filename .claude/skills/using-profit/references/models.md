@@ -40,7 +40,7 @@ twin of numudis using separate `L` and `E` parameters.
 | Tag (legacy) | Params | Notes |
 |---|---|---|
 | `SBL_3+1_Usq` (`3+1`) | `dmsq`, `Ue4^2`, `Um4^2` (log10, default 1e-8) | unitarity |Ue4|²+|Uμ4|² < 1 |
-| `SBL_3+1_angles` (`3+1_angles`) | `dmsq`, `sinsq2th14`, `sinsqth24` | ⚠ pre-August-2026 results/FC/AFC/PROjector artifacts used a 4× too weak νμ disappearance — regenerate |
+| `SBL_3+1_angles` (`3+1_angles`) | `dmsq`, `sinsq2th14`, `sinsqth24` | ⚠ results/FC/AFC/PROjector artifacts from before 2026-08-26 (fixed in v3.0.0) used a 4× too weak νμ disappearance — regenerate |
 | `SBL_3+1_sinsq2thee` (`3+1_3A`) | `dmsq`, `sinsq2thee`, `sinsqth24` | νe-dis amplitude as an axis |
 | `SBL_3+1_sinsq2thmumu` (`3+1_3B`) | `dmsq`, `sinsq2thmumu`, `sB` | νμ-dis amplitude as an axis; unitarity |
 | `SBL_3+1_sinsq2thmue` (`3+1_3C`) | `dmsq`, `sinsq2thmue`, `xi` (**linear**, [−10,10], default 0) | appearance amplitude as an axis; ξ = ½ log(|Ue4|²/|Uμ4|²) |
@@ -53,7 +53,8 @@ with no branch on rules 4–7 reproduces its sibling's spectra exactly.
 
 **Three physics parameters**: the third (z = `xi`, `sB`, `sinsqth24`, …) is a nuisance
 for a 2D plot. Surfaces profile it automatically; **`fc` must be told**
-`--profile-params z` (otherwise it tests the 3D point). Near-degenerate branches exist
+`--profile-params z` (otherwise it tests the 3D point), and `fc-adaptive` refuses to run
+until z is in `--profile-params` or `--fix`'d. Near-degenerate branches exist
 (e.g. |Ue4|² below/above ½), so ẑ can jump between neighbouring cells.
 
 **Remap `model_rule` when switching from a 2-flavour config to a 3+1 tag**: e.g. for
@@ -65,13 +66,14 @@ the tag leaves the wrong channels oscillating.
 - `SBL_3+1+decay_invis` (`3+1_decay_invis`): `dmsq`, `Ue4^2`, `Um4^2`, `g2` (linear
   [0,10], default 0); rules 0–3.
 - `SBL_3+1+decay_vis1` (`3+1_decay_vis_model1`, coupling `g_phi`, paired osc/decay
-  subchannels) and `SBL_3+1+decay_vis2` (`3+1_decay_vis_model2`, `g_e`, needs separate
-  `L` and `E` parameters). They need a uniform truth grid: events outside the kinematic
-  binning are dropped (warned). Their flux splines must be binned in true E.
-- `SBL_3+2_Usq` (`3+2`): `dmsq41`, `dmsq51`, `Ue4sq`, `Um4sq`, `Ue5sq`, `Um5sq`
-  (log10, [1e-5, ~0.98], default 1e-4), `phi54` (linear [0, 2π]); rules 0–3 and
-  4 = ν̄μ→ν̄e (give the antineutrino fullosc branch rule 4). Unitarity + row-orthogonality
-  constraints.
+  subchannels) and `SBL_3+1+decay_vis2` (`3+1_decay_vis_model2`, `g_e`); both need
+  separate `L` and `E` parameters. They need a uniform truth grid: events outside the
+  kinematic binning are dropped (warned). Their flux splines must be binned in true E.
+  No closed-form gradient: presets fall back to `good`/`fast`.
+- `SBL_3+2_Usq` (`3+2`): `dmsq41`, `dmsq51` (log10, [1e-2, 1e2] eV², defaults 0.1 and
+  1), `Ue4sq`, `Um4sq`, `Ue5sq`, `Um5sq` (log10, [1e-5, ~0.977], default 1e-4), `phi54`
+  (linear [0, 2π]); rules 0–3 and 4 = ν̄μ→ν̄e (give the antineutrino fullosc branch
+  rule 4). Unitarity + row-orthogonality constraints.
 
 ## 4. Long-baseline
 
@@ -134,9 +136,9 @@ variable; `model_rule` ignored).
 </model>
 ```
 
-`default=` (in [min,max], else 1) sets the CV, the background-only seed, the `--fix`
-pin and the default Asimov — `default="0"` makes no-signal the null; `-i mu_signal 1`
-gives the nominal-signal Asimov. Zero-match patterns, a subchannel claimed twice,
+`default=` (must lie in [min,max] or the parse fails; omitted ⇒ 1; `min`/`max` default
+to 0/10) sets the CV, the background-only seed, the `--fix` pin and the default Asimov —
+`default="0"` makes no-signal the null; `-i mu_signal 1` gives the nominal-signal Asimov. Zero-match patterns, a subchannel claimed twice,
 duplicate names, and these attributes on non-template tags are fatal.
 
 ## 6. Physics priors

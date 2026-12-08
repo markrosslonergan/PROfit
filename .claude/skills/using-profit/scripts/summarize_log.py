@@ -20,6 +20,8 @@ PATTERNS = [
     ("post-fit", re.compile(r"(Post-fit chi2 = .*)")),
     ("pull pages", re.compile(r"computePostfitPulls \|\|\s+(.*whitened chi2/ndf.*)")),
     ("FC quantiles", re.compile(r"delta chi2 quantiles: (.*)")),
+    ("FC data dchi2", re.compile(r"Delta chi bkg-min: (\S+)")),
+    ("GOF data chi2", re.compile(r"chi \(data, physics pinned at the tested point\): (\S+)")),
     ("FC p-value", re.compile(r"((?:FC Corrected|GOF) pval after throwing .*)")),
     ("fit summary", re.compile(r"Fit summary: (.*)")),
     ("AMR", re.compile(r"(AMR done: .*)")),
@@ -32,7 +34,7 @@ BANNER = re.compile(r"^[#\s=*-]*$")
 NOT_WARNINGS = ("PROfit version", "commandline input arguments")
 # results PROfit prints at ERROR level on purpose (so they show at -v 1)
 RESULTS_AT_ERROR_LEVEL = ("AMR done", "pval after throwing", "Delta chi bkg-min", "Finished throws",
-                          "All Delta Chis")
+                          "All Delta Chis", "All: [", "physics pinned at the tested point")
 
 
 def strip_prefix(line):

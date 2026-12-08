@@ -6,6 +6,8 @@
 All examples use `cfg.xml`, tag `T`, and assume the binary is `PROfit` on PATH (else
 `build/bin/PROfit`). Add `-n <threads>` to anything that fits; add `--log X.log -w 3`
 always. Axes shown are for the νe-appearance model; adapt names to your model.
+`scripts/…` paths are this skill's helper scripts (`.claude/skills/using-profit/scripts/`),
+not repo paths.
 
 ```bash
 AXES="--xvar sinsq2thme --yvar dmsq --xlo 1e-4 --xhi 1 --ylo 1e-2 --yhi 1e2"
@@ -38,7 +40,8 @@ cmake -S . -B build && cmake --build build --target PROfit -j4    # → build/bi
 - A fresh build dir failing with "Cannot find source file …/PROfit_dict.cxx" means
   `rootcling` was not on PATH at configure time (`export PATH=<root>/bin:$PATH`; pass
   `-DROOT_DIR=<root>/cmake` if needed).
-- The link step is memory-hungry: lower `-j` on small machines. The binary is ~250–550 MB.
+- The link step is memory-hungry: lower `-j` on small machines. The binary is ~560 MB,
+  almost all of it debug info (`-gdwarf-4` in CMakeLists.txt).
 - If you copy the binary elsewhere, copy `PROfit_dict_rdict.pcm` next to it, or every
   run logs a harmless `TCling::LoadPCM` error.
 
@@ -46,7 +49,7 @@ cmake -S . -B build && cmake --build build --target PROfit -j4    # → build/bi
 
 ```bash
 PROfit -x cfg.xml -t T --log process.log process            # caches; minutes, once
-PROfit -x cfg.xml -t T -o cv  --seed 1 plot --legend-counts  # stacks + pre-fit band
+PROfit -x cfg.xml -t T -o cv  --seed 1 --legend-counts plot  # stacks + pre-fit band
 PROfit -x cfg.xml -t T -o spl --seed 1 plot --with-splines   # per-bin splines (debug inputs)
 PROfit -x cfg.xml -t T -o cov --seed 1 plot --with-covar     # covariance/correlation PDFs (slow)
 PROfit -x cfg.xml -t T -o inj --seed 1 -i dmsq 1 sinsq2thme 0.01 plot   # + _PROplot_Osc.pdf
@@ -87,7 +90,7 @@ Cost ≈ (physics + splines) × ~18 fits. In `T_p1_PROfile.pdf` each nuisance's 
 profile vs dashed red prior: narrower ⇒ constrained by data; on top ⇒ insensitive (an
 injected shift won't be recovered — physics, not a bug); shifted minimum ⇒ pulled. A
 lone kink is a scan fit in a local minimum (a stronger scan preset smooths it).
-`--probe-chunks 4` parallelises the physics scans.
+`--probe-chunks 4` (with `--probe` only; capped at `-n`) parallelises the physics scans.
 
 ## 4. Surfaces
 
@@ -108,7 +111,15 @@ PROfit -x cfg.xml -t T -o c1 --seed 405 -n 8 surface $AXES -g 20 --curve-mode -1
   --levels 2.30 5.99 --raster --png s1.png`. PROfit's own PDF is a quick look; make
   publication plots externally from the `.txt`.
 - `--brazil-band [--n-brazil-throws N] [--stat-throws]` runs Wilks throws for an external
-  sensitivity band; split across jobs with `--only-throw` and merge with `--from-many`.
+  sensitivity band; every throw is a dense `-g` surface, also under `--surface-amr`. Nothing
+  is drawn: `T_<out>_surf.root` gets the per-cell Δχ² quantiles as TH2Ds `surf02 surf16
+  surf50 surf84 surf98` plus each throw as `brazil_throw_surf_<i>`. To split across jobs,
+  run one throw per job with its own `--seed` and `-o`, then merge under a new `-o` with the
+  same `-g` and axes (`--from-many` reads only `brazil_throw_surf_0` from each file):
+  ```bash
+  PROfit -x cfg.xml -t T -o bt$i --seed $i surface $AXES -g 30 --brazil-band --single-throw --only-throw
+  PROfit -x cfg.xml -t T -o bb surface $AXES -g 30 --brazil-band --only-throw --from-many T_bt*_surf.root
+  ```
 
 ## 5. Feldman-Cousins at points
 
@@ -139,9 +150,11 @@ PROfit -x cfg.xml -t T -o afc --seed 407 -n 8 $AFC --mode brazil --n-pe-min 25 -
   are found by `-o`). Re-running `init-bank` adds PEs (capped by `--n-pe-max`, default
   5000); `--update-layer`/`--update-only-layer` target levels. Re-running `brazil` appends
   throws to the archive.
+- **Always pass `--mode` and check its spelling.** Without it the mode is `init-bank`; an
+  unrecognised mode only warns and runs `build-mesh`, overwriting `T_afc_mesh.bin`.
 - **`--n-pe-min` [default 50] matters at every classifying stage** (`asimov`, `brazil`,
   `merge-brazil`): a cell needs max(10, n-pe-min) PEs to be decidable. Pass the value the
-  bank was built with, or every cell is undecidable.
+  bank was built with, or cells holding fewer PEs than that (level 0 first) are undecidable.
 - **`--cl` takes fractions** (default `0.683 0.90 0.954`); values above 1 are clamped to 1
   (`--cl 90` means CL = 100%). `--prepass-contour-levels` (default `2.30 5.99`, Wilks
   2 dof) decides where build-mesh refines: include the Wilks value of your target CL and its
@@ -184,7 +197,7 @@ result; brazil throws ≈ 1000 for a publication band (~25 beyond each ±2σ edg
 
 ```bash
 # 0. One options string for EVERY stage and EVERY grid job (nothing checks consistency)
-X="-x ica.xml -t ICA"
+X="-x ica.xml -t ICA --required-version vX.Y.Z"   # the version you validated; every stage and grid job checks it
 STAT="-c CNP --fixed-cov --cov-reference-file ICA_dyn_global_fit.txt --cov-reference sinsq2thmm 1e-10"
 AXES="--xvar sinsq2thmm --yvar dmsq --xlo 1e-3 --xhi 1 --ylo 1e-2 --yhi 1e2"
 AFC="fc-adaptive $AXES --cl 0.9 --prepass-contour-levels 2.30 4.61 5.99 --prepass-amr-initial 14 14 --prepass-amr-levels 3"
@@ -214,8 +227,9 @@ PROfit $X -o afc90m $STAT --seed 2 -n 16 $AFC --mode brazil --n-pe-min $NPE --n-
 
 Worker script (`worker_bank.sh`): start from the repo's `grid/runFC_v2.4_v4_AL9.sh`
 (environment setup for AL9/Spack and SL7/UPS, `ldd`/`--help` sanity checks, `ifdh cp`
-back to `/pnfs`) and **edit it** — it hard-codes the XML name, the tag `GRID`, and
-`--cl 90`. Its contract:
+back to `/pnfs`) and **edit it** — it hard-codes the XML name, the tag `GRID`, `--cl 90`,
+`NTHROWS=1` (its `--n-pe-min`), `--n-pe-max 6000` and an SBND `/pnfs` `OUTDIR`, and passes
+no axis options (so the defaults `sinsq2thmm`/`dmsq` apply). Its contract:
 - copy `$INPUT_TAR_DIR_LOCAL/grid_dir/*` into `$_CONDOR_SCRATCH_DIR` and run there;
 - `SEED=$(( (CLUSTER % 1000000) * 1000 + PROCESS ))`, `OTAG=fc_${CLUSTER}_$((PROCESS+1))`,
   `-n 1` — `$PROCESS` restarts at 0 every submission, so seeds and names must include
@@ -223,8 +237,8 @@ back to `/pnfs`) and **edit it** — it hard-codes the XML name, the tag `GRID`,
 - rename the shipped mesh to `<TAG>_${OTAG}_mesh.bin` (the script does this) so that
   `init-bank` under `-o $OTAG` finds it; `-t` must be the tag of the shipped caches
   (`ICA`), otherwise the job tries to re-process from ROOT files it doesn't have;
-- run `./PROfit -x ica.xml -t ICA -o $OTAG -s $SEED -n 1 $STAT $AFC --mode init-bank
-  --n-pe-min K --n-pe-max BIG`, with exactly the local `$STAT`/`$AFC`;
+- run `./PROfit $X -o $OTAG -s $SEED -n 1 $STAT $AFC --mode init-bank
+  --n-pe-min K --n-pe-max BIG`, with exactly the local `$X`/`$STAT`/`$AFC`;
 - copy back `ICA_${OTAG}_*` (mesh + bank + log).
 
 Per-job `--n-pe-min K`: PEs added are K at level 0, doubling per level, summed over jobs,
@@ -268,7 +282,7 @@ PROfit -x cfg.xml -t T -o afc proletariat -N 500 --script worker.sh \
 - `--group` defaults to `sbnd`; `--dry-run` works anywhere, submission needs a jobsub
   client (GPVM with a valid token).
 - Match the container (AL9 default, `--sl7` legacy) to the script's setup (Spack vs UPS).
-  The tarball is 300–400 MB.
+  The tarball is at least the binary (~560 MB) plus the caches.
 - Worker-script contract and a full bank campaign: §6.1.
 
 ## 9. Special cases
@@ -300,9 +314,9 @@ fluctuated-data Δχ² is slightly noisier than either analysis alone.
 
 **Exposure projections**: `--scale _ICARUS_ 2` (pattern + factor, repeatable).
 
-**Systematic budgets**: overlay surfaces/profiles made with `--statonly`,
-`--exclude-systs <tag>`, `--syst-list <tag>` and the full set; the fractional-systematics
-PDFs from `plot` group by `tag`.
+**Systematic budgets**: overlay surfaces/profiles made with `--exclude-systs <tag>`,
+`--syst-list <tag>` and the full set, plus a `--statonly` surface (only `surface` reads
+that flag); the fractional-systematics PDFs from `plot` group by `tag`.
 
 ## 10. Pseudo-experiment ensembles
 

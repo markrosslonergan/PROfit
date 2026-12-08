@@ -33,6 +33,7 @@ rerun with a new `-o`.
 
 | Date (fixed) | Affected | Regenerate |
 |---|---|---|
+| 2026-12-03 | `<WeightMaps>` parsed but never applied (now refused at parse) | configs that used it: move to `weight_N`/`include_only_weights` and re-`process` |
 | 2026-12-03 | `surface --surface-amr` Δχ² measured from the mesh minimum (too-loose contours on fluctuated data) | AMR surfaces of real/fluctuated data |
 | 2026-12-03 | covariance→spline dropped small eigenmodes; knob definitions changed | anything with `covariance_to_spline*`/PROjector; old constraints are refused; knob values in old `_global_fit.txt`/FC.csv don't carry over |
 | 2026-12-02 | `fc --gof` compared the free fit for data vs pinned fits for toys (p biased high) | old GOF p-values (`--gof --reuse` on the old file gives the corrected value) |
@@ -40,9 +41,11 @@ rerun with a new `-o`.
 | 2026-11-24 | correlated spline priors (XML `<correlation>`, PROjector) fitted but thrown marginally; poisson ignored the PROjector prior | FC/AFC/brazil/pseudo-experiment results of such configs; all pre-fit bands changed |
 | 2026-11-23 | `CNP` μ was the physics-only CV; no analytic gradient | every CNP result, FC.root, AFC artifact, PROjector constraint |
 | 2026-11-19 | binned predictions **dropped events outside the kinematic binning** (FD lowest bins up to ~65% low on the test config) | binned results of configs with uncovered events |
-| 2026-10-13 | `fc` and `fc-adaptive` ignored physics `--fix`/`--syst-only`; 3+1 fc tested the 3D point | those runs |
+| 2026-11-04 | post-fit MCMC sampling box floored an unbounded log10 mixing at −5, so a no-signal best fit (at its default, −8/−10) sat outside it and the Correlations chain accepted nothing | post-fit correlation matrices and `_mcmc_chain` trees of no-signal fits (bands were fine) |
+| 2026-10-13 | `fc` and `fc-adaptive` ignored physics `--fix`/`--syst-only`; fc-adaptive banks of 3-parameter models pinned z at its default while the prepass profiled it (`--profile-params` added; `fc` still tests the 3D point without it) | those runs |
 | 2026-10-08 | `restrict=` ignored by the global fit; `--fix` didn't pin restricted splines (every norm) | results with restricted or `--fix`'d restricted splines |
 | 2026-10-06 | toy covariance thrown at one fixed spectrum (fc, surface brazil, AFC bank) | FC.root, AFC `_bank/_brazil.bin`, surface-brazil results |
+| 2026-10-06 | covariance square root for throws was a float SVD with a 1e-8 cutoff, dropping real low-count-bin variance | every covariance throw (FC, AFC, brazil, `--pseudo-experiment`, bands); old throws are not reproducible |
 | 2026-10-05 | uniform-prior splines thrown as truncated N(0,1); FC.root `syst_throw` labels shifted by nphys | FC/AFC of configs with uniform splines; old FC label columns are mislabelled |
 | 2026-09-30 | PROjector Hessian on one-sided (DetVar) splines → posteriors ~100σ wide | constraints with one-sided splines |
 | 2026-09-11 / 09-24 | `--shapeonly` rewritten (old one rescaled data; then a build-time rescale erased beam-vs-cosmic shape) | every `--shapeonly` result/FC/AFC/constraint |
@@ -54,10 +57,11 @@ rerun with a new `-o`.
 | v3.0 (Aug 2026) | default gradient analytic (was central-lin), default presets grad-* | reproduce old numbers with `-p good fast --grad-mode central-lin` |
 
 **Which fixes does my artifact predate?** Release tags: v2.3.0 2026-04-12, v3.0.0
-2026-09-02, v3.0.1 09-04, v3.0.2 09-15, v3.0.3 09-16, v3.0.4 09-29, v3.0.5 10-06; everything
-dated after 2026-10-06 is only in v3.0.6-dev builds (check the git commit date of the
-build). Find the version that made an artifact from its run's log header (`PROfit version
-v…`), any PDF watermark, or `FC_meta.txt` (`version:`). fc-adaptive `.bin` files record no
+2026-09-02, v3.0.1 09-04, v3.0.2 09-15, v3.0.3 09-16, v3.0.4 09-29, v3.0.5 10-06. v3.0.5
+has the 2026-10-06 float-SVD fix but not the 2026-10-06 toy-covariance fix; that and
+everything later is only in v3.0.6-dev builds (check the git commit date of the build).
+Find the version that made an artifact from its run's log header (`PROfit version v…`),
+any PDF watermark, or `FC_meta.txt` (`version:`). fc-adaptive `.bin` files record no
 version — use the log of the run that wrote them, or the file date as an upper bound.
 
 `fc --reuse` checks `fc_meta` (point, params, metric, model, config hash, covariance
@@ -78,8 +82,8 @@ the exact command lines and version.
   migration — wrong under oscillation. Default (`reco`) freezes to the fit variable **at
   process time**: re-`process` after changing `fit="true"`/`--fit-variable`.
 - Norm systematics in another variable than the fit variable are diluted (WARNING).
-- Knob range = parameter bounds and throw range (±1σ-only knobs clamp at ±1). One-sided
-  knobs (0, 1) put the CV on a bound.
+- Knob range = parameter bounds and throw range unless `restrict=` is set (±1σ-only knobs
+  clamp at ±1). One-sided knobs (0, 1) put the CV on a bound.
 - HistVar `<subchannel>` names are exact and unchecked (a typo disables the syst).
 - Missing `<MCFile pot=>` ⇒ weights ≈ detector POT (warns); extreme weights can then
   overflow the covariance build ("not positive semi-definite").
@@ -109,7 +113,8 @@ the exact command lines and version.
 - `-c poisson` with any covariance systematic selected (incl. MC-stat) is fatal.
 - `surface`/`fc-adaptive` default to `--xvar sinsq2thmm --yvar dmsq`; other models need
   explicit axes (an unknown name is fatal; a wrong-but-valid one gives a meaningless scan).
-- `fc` on a 3-physics-parameter model without `--profile-params` tests the 3D point.
+- `fc` on a 3-physics-parameter model without `--profile-params` tests the 3D point;
+  `fc-adaptive` refuses to run until every non-axis parameter is profiled or `--fix`'d.
 - `fc-adaptive` stages need the same `-o`, axes and mesh options; `--n-pe-min` matters at
   the `asimov`, `brazil` and `merge-brazil` stages too.
 - `fc-adaptive --cl` takes fractions (`0.9`); `--cl 90` is silently clamped to CL = 1.0.
@@ -165,10 +170,9 @@ the exact command lines and version.
   is too weak.
 - Default-CV low-stat bin warnings (`… expected events (<1)`): informational; consider
   coarser bins under neyman.
-- FC/AMR result lines (`FC Corrected pval …`, `AMR done …`) are printed at ERROR level on
-  purpose so they show at `-v 1`.
+- Result lines (`FC Corrected pval …` in `fc`, `AMR done …` in `surface`) are printed at
+  ERROR level on purpose so they show at `-v 1`.
 - "Unclaimed subchannel" WARNING (a subchannel no branch fills) — check it's intended.
-- `AMR done: …` is printed at ERROR level on purpose (visible at `-v 1`).
 
 ## 6. Known open issues and limitations (2026-12-04)
 
@@ -203,18 +207,18 @@ the exact command lines and version.
 | zero-match / invalid regex fatal | pattern typo or unescaped `&`/`<` in XML | fix pattern; escape |
 | "raise the upper edge of variable N's <bins> …" | true-L/E range too small | widen as told, re-`process` |
 | "not positive semi-definite" building covariances | absurd weights (missing `pot=`) or broken universes | add `pot=`; inspect universes with `plot --with-covar` |
-| poisson refuses to run | covariance syst (incl. MC-stat) selected | `--exclude-systs` them, or `covariance_to_spline`/PROjector promotion |
+| poisson refuses to run | covariance syst (incl. MC-stat) selected | `--exclude-systs` them, MC-stat included (by its XML name, e.g. `MCStat`); `covariance_to_spline`/PROjector promotion still leaves a `…_resid_cov` unless `include_resid_cov="false"` / `--projector-drop-residual`, and never promotes MC-stat |
 | fit result changes with `-n` | expected (RNG streams) | compare at equal `-n`; `-n 1 --seed N` for bitwise |
 | global χ² not ~0 on Asimov null | model_rule wrong, injected point mismatched, prior centres off, `--inject-cv` used | check with `-i … plot`, `summarize_log.py` |
 | profile finds much lower minimum | global preset too weak / degenerate minima | `-p grad-deep`, check harmonic scan PDF |
 | LBL fit lands in wrong ordering/octant | multimodal | `--ordering-octant-polish` and/or `--ordering-octant-seeds`; not `-p fast` |
 | contour looks jagged / misses islands | coarse AMR initial grid or levels | raise `--amr-initial`/`--amr-levels`; check `amr_mesh.pdf` |
 | AFC stage "required mesh artifact … not found" | different `-o` between stages | same `-o` everywhere |
-| AFC brazil: every cell undecidable | bank has fewer PEs than brazil's `--n-pe-min` (default 50, floor 10) | pass the bank's `--n-pe-min` at the brazil stage, or top up |
+| AFC asimov/brazil: cells undecidable (grey) | those cells have fewer PEs than that stage's `--n-pe-min` (default 50, floor 10) | pass the bank's `--n-pe-min` at the asimov/brazil stage, or top up |
 | merge-bank keeps few PEs | footprints changed or same-seed duplicates | merge meshes first; distinct seeds |
 | `fc --reuse` refuses | `fc_meta` mismatch | rerun with matching options, or `--force` if you're sure |
 | PROjector stage 2 refuses constraint | different XML/systs/metric/shape/cov flags, or pre-2026-12-03 knobs | rerun stage 1 with the same options |
-| "A block … acceptance below 1e-3" fatal | correlated one-sided splines in tight boxes | widen `restrict=` or loosen correlations |
+| "A correlated block of N spline prior(s) … keeps only … joint draws inside its fit box (acceptance … < 1e-3)" fatal | correlated one-sided splines in tight boxes | widen `restrict=` or loosen correlations |
 | plots and ROOT outputs disagree in units | `--scale-by-width`/`--area-norm` are draw-time only | ROOT error bars are raw counts |
 | `TTree::Draw` of `best_fit`/`syst_throw` gives garbage | split `map<string,float>` branches | read in a macro or use CSV/text outputs |
 | memory blow-up / OOM-kill | fine kinematic binning × subchannels × threads; LBL L×E grids; `-j` builds | `plot="false"` on model-only variables, leaner truth bins, fewer threads |

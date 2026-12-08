@@ -11,10 +11,10 @@ PROpt::PROpt(int argc, char **argv) {
         app.add_option("-o,--output", output_tag,"Additional output filename quantifier")->default_str("v1");
         app.add_option("--required-version", required_version, "Refuse to run unless this is exactly this PROfit version, e.g. v3.0.5 or 3.0.5-dev (leading v optional). A -dev build only matches its full -dev string. Useful in --config run cards.");
         app.add_option("-n, --nthread", nthread, "Number of threads to parallelize over.")->default_val(1);
-        app.add_option("-m,--max", maxevents, "Max number of events to run over.");
+        app.add_option("-m,--max", maxevents, "Currently unused. To limit the events read, use <MCFile maxevents=> or partial_load_frac= in the XML.");
         app.add_option("--syst-throws", syst_throws, "Number of random throws per spline when converting splines to covariance matrices (spline_to_covariance systematics, and the plot fractional-systematics/covariance breakdowns). Only used where the conversion has no closed form (visible-decay models, quadratic spline groups); every other spline is converted exactly. Default 500.")->check(CLI::PositiveNumber);
         CLI::Option *chi2_opt = app.add_option("-c, --chi2", chi2,"Which chi2 function to use. Options: neyman (default; stat cov = diag(data)), pearson (stat cov = diag(prediction)), CNP, poisson. Legacy aliases PROchi, PROCNP, Poisson accepted.")->default_str("neyman");
-        app.add_option("-d, --data", data_xml, "Load from a seperate data xml/data file instead of signal injection. Only used with plot subcommand.")->default_str("");
+        app.add_option("-d, --data", data_xml, "Load real data from a separate data XML instead of the Asimov/injected fake data. Used by every subcommand; takes precedence over an embedded <data> section.")->default_str("");
         app.add_option("-i, --inject", fake_data_osc_params, "Physics parameters to inject as fake-data true signal. Example: dmsq 3 sinsq2thmm 0.25")->expected(-1);
         app.add_option("--inject-data", inject_data_osc_params, "Physics parameters to inject into real data by reweighting it with the data config's own <model> (a <model> inside <data>, or <data inherit_model=\"true\">). Requires real data (-d/--data or an embedded <data> section) and cannot be used with fc or fc-adaptive. Example: dmsq 3 sinsq2thmm 0.25")->expected(-1);
         app.add_option("--inject-cv", cv_osc_params, "Physics parameters to inject as CV. Example: dmsq 3 sinsq2thmm 0.25")->expected(-1);
@@ -161,12 +161,12 @@ PROpt::PROpt(int argc, char **argv) {
         surface_command->add_option("--ylabel", ylabel, "Y-axis label");
         surface_command->add_flag("--logx,!--linx", logx, "Specify if x-axis is logarithmic or linear (default log)");
         surface_command->add_flag("--logy,!--liny", logy, "Specify if y-axis is logarithmic or linear (default log)");
-        surface_command->add_flag("--brazil-band", run_brazil, "Run throws of stats+systs and draw 1 sigma and 2 sigma Brazil bands");
+        surface_command->add_flag("--brazil-band", run_brazil, "Run throws of stats+systs for a Brazil band: per-cell delta chi2 quantiles (TH2Ds surf02/16/50/84/98) and each throw (brazil_throw_surf_<i>) are written to _surf.root; nothing is drawn. Throws use the dense -g grid, also with --surface-amr");
         surface_command->add_option("--n-brazil-throws", n_brazil_throws, "Number of throws for the Brazil band")->needs("--brazil-band")->default_val(1000);
         surface_command->add_flag("--stat-throws", statonly_brazil, "Only do stat throws for the Brazil band")->needs("--brazil-band");
         surface_command->add_flag("--single-throw", single_brazil, "Only run a single iteration of the Brazil band")->needs("--brazil-band");
         surface_command->add_flag("--only-throw", only_brazil, "Only run Brazil band throws and not the nominal surface")->needs("--brazil-band");
-        surface_command->add_option("--from-many", brazil_throws, "Make Brazil band from many provided throws")->needs("--brazil-band");
+        surface_command->add_option("--from-many", brazil_throws, "Make the Brazil band from many _surf.root files, reading brazil_throw_surf_0 from each (make them with --single-throw --only-throw, one --seed/-o per job)")->needs("--brazil-band");
         surface_command->add_option("--curve-mode", procurve_points , "Make a PROcurve plot from param A to param B.");
         surface_command->add_flag("--surface-amr", use_surface_amr, "Use adaptive-mesh-refinement (PROmesh) instead of the fixed dense grid. Concentrates fits near the target chi^2 contour for ~6-8x wall-time win on equivalent contour quality.");
         surface_command->add_option("--amr-initial", amr_initial, "AMR coarsest grid size (NxN). Default 10.")->default_val(10);
@@ -256,14 +256,18 @@ PROpt::PROpt(int argc, char **argv) {
         // PROAdaptiveFC, adaptive FC pipeline. Slice 1: Wilks prepass + meta-mesh + diagnostics.
         afc_command = app.add_subcommand("fc-adaptive",
             "Adaptive Feldman-Cousins. Sub-modes (--mode): build-mesh, init-bank, "
-            "print-bank, asimov. Each mode reads/writes <output_tag>-prefixed artifacts. "
-            "Typical workflow: build-mesh -> init-bank -> print-bank / asimov.");
+            "print-bank, asimov, brazil, merge-mesh, merge-bank, merge-brazil, brazil-cleanup, "
+            "print-mesh. Each mode reads/writes <output_tag>-prefixed artifacts. "
+            "Typical workflow: build-mesh -> init-bank -> print-bank / asimov -> brazil.");
         afc_command->add_option("--mode", afc_mode_str,
-            "Pipeline mode: build-mesh, init-bank, print-bank, asimov, brazil, merge-mesh, merge-bank. "
+            "Pipeline mode: build-mesh, init-bank, print-bank, asimov, brazil, merge-mesh, merge-bank, "
+            "merge-brazil, brazil-cleanup, print-mesh. Always pass it: an unrecognised mode runs build-mesh. "
             "build-mesh: Wilks prepass -> <tag>_mesh.bin + diagnostic PDFs. "
             "init-bank: requires <tag>_mesh.bin, generates <tag>_bank.bin. "
             "print-bank: load <tag>_bank.bin and write summary PDFs. "
             "asimov: load <tag>_bank.bin and write FC contour + verdict PDFs. "
+            "brazil: throw --n-brazil-throws pseudo-datasets, classify each against <tag>_bank.bin and "
+            "write the band PDF + <tag>_brazil.root; throws are appended to <tag>_brazil.bin. "
             "merge-mesh: union-merge >=2 --merge-input mesh binaries into <tag>_mesh.bin. "
             "merge-bank: harvest PEs from >=1 --merge-input bank binaries onto <tag>_mesh.bin. "
             "merge-brazil: union throws from >=1 --merge-input brazil archives into <tag>_brazil.bin, "
@@ -271,7 +275,7 @@ PROpt::PROpt(int argc, char **argv) {
             "bitwise-duplicate throws from same---seed runs are dropped). "
             "brazil-cleanup: mesh densified at the Brazil +-2sigma contours -> <tag>_cleanup_mesh.bin. "
             "print-mesh: plot <tag>_mesh.bin (or --merge-input mesh files) as PDFs.")
-            ->default_str("build-mesh");
+            ->default_str("init-bank");
         afc_command->add_option("--merge-input", afc_merge_inputs,
             "Input artifact filenames for merge-mesh / merge-bank / merge-brazil "
             "(repeatable; glob patterns like 'run*_mesh.bin' are expanded). Output "
@@ -359,7 +363,7 @@ PROpt::PROpt(int argc, char **argv) {
             "around the best fit, but with PRIOR (unconstrained) throws of the covariance-type "
             "systematics instead of the data-constrained posterior pull, and no center shift. "
             "The legacy curve and band are drawn green instead of the usual post-fit red. "
-            " for studies and reproducing old plots.");
+            "Not statistically correct; for studies and reproducing old plots.");
 
         mcmc_command = app.add_subcommand("mcmc", "Standalone MCMC posteriors. Work in progress and not fully functional yet: not for results.");
         mcmc_command->add_option("--vars", mcmc_vars, "Not implemented yet: accepted but ignored (chains are written for every parameter).");

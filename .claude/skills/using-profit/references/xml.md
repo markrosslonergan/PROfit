@@ -36,6 +36,8 @@ ignored with a warning). `<WeightMaps>` is **refused** (replaced by `weight_N`).
   choose names that are safe substrings (`numu` also matches `numubar`, `numu1p`).
 - XML escaping: write `&amp;` and `&lt;` inside attributes and text (e.g. cuts
   `a &lt; 5 &amp;&amp; b`). Everything else, including regex metacharacters, passes through.
+- Unknown attributes are fatal on almost every element (check the spelling). A leftover
+  `use="true"` only warns; `use="false"` is fatal — delete the element instead.
 
 ## 2. Mode, detector, channel, bins, subchannel
 
@@ -107,15 +109,18 @@ contain no probabilities) but silently invalidates FC/AFC/PROjector artifacts.
 ```
 
 - `filename`: one file, a **TChain wildcard** (any name containing `.root` is globbed;
-  zero matches is fatal), or a **text filelist**. `/pnfs` paths are rewritten to XRootD
-  unless `--no-xrootd`, and do not glob.
+  zero matches is fatal), or a **text filelist**. `/pnfs` paths in MC and DetVar files are
+  rewritten to XRootD unless `--no-xrootd`, and do not glob.
 - `pot`: the **generated** exposure of the file — for a wildcard/filelist the **sum**
   over all matched files. Missing `pot=` defaults to 1 (weights ≈ detector POT) and warns.
-- `<friend treename=… [filename=…]>`: systematic weight trees, aligned by entry.
+- `<friend treename=…>`: systematic weight trees, aligned by entry, read from the
+  MCFile's own file(s) (a `filename=` is accepted but ignored).
 - `<branch>`: fills one subchannel. One `<variable>` formula per `<bins>` variable,
-  **in the same order** (a mismatch is silent and wrong: e.g. true E read as L/E).
-  `model_rule` picks the oscillation weight. `weight_1` (alias `additional_weight`),
-  `weight_2`, … are TTreeFormulas multiplied together — selections are just 0/1 weights.
+  **in the same order** (a wrong count is fatal; a wrong order is silent and wrong: e.g.
+  true E read as L/E). `model_rule` picks the oscillation weight (a missing or
+  out-of-range rule silently drops the event from oscillation-model predictions).
+  `weight_1` (alias `additional_weight`), `weight_2`, … are TTreeFormulas multiplied
+  together — selections are just 0/1 weights.
   `incl_systematics="false"` (cosmics, beam-off): no systematic responses at all —
   **including `type="norm"` patterns that match them** (verified: a `_cosmic:0.05` norm
   injected at +2σ leaves the prediction unchanged). Give such samples a
@@ -128,7 +133,8 @@ contain no probabilities) but silently invalidates FC/AFC/PROjector artifacts.
   their own).
 - Systematic weight-branch format: spline (multisigma) branch `NAME` = vector of weights
   at the knobs, `NAME_sigma` = knob values (or give `knobvals=`); covariance (multisim)
-  branch `NAME` = vector of N universe weights. **Branches must be genuine
+  branch `NAME` = vector of N universe weights. A non-finite universe weight, or one
+  above 30, is replaced by 1 (warned). **Branches must be genuine
   `std::vector<double>`** — uproot/awkward jagged arrays (counted `Double_t` leaves)
   crash or corrupt memory; write them with a ROOT C++ macro.
 - Development-only attributes: `maxevents`, `partial_load_frac` (keep them out of
@@ -143,17 +149,17 @@ Inside `<variation_list>` (entries `<allowlist>`) or `<systematics>` (entries
 |---|---|---|---|
 | `spline` | multisigma knob universes | per-bin cubic response spline | yes, σ units |
 | `covariance` | multisim universes | fractional covariance | no (in M) |
-| `mcstat` | finite MC (N_eff = Σw/√Σw² per bin) | diagonal covariance | no — keep it on |
+| `mcstat` | finite MC (N_eff = (Σw)²/Σw² per bin) | diagonal covariance | no — keep it on |
 | `norm` | XML text `PATTERN:fraction` | one flat-normalisation spline on every matching subchannel, 100% correlated across all of them (write one entry per independent sample/detector). Bounds [max(−3, −1/f), 3]: keep f < 1/3 so the full ±3σ is available; larger f is allowed but the lower bound tightens to −1/f (no negative weights). **No effect on `incl_systematics="false"` subchannels** | yes |
 | `flat` | XML `PATTERN:fraction` | diagonal (bin-uncorrelated) covariance; acts on `incl_systematics="false"` subchannels too | no — worst-case studies |
 | `norm_to_covariance` | `PATTERN:fraction` | fully correlated normalisation covariance across all matched subchannels (one entry per independent sample); acts on `incl_systematics="false"` subchannels too | no |
 | `spline_to_covariance` | knob universes | covariance from thrown splines | no |
-| `covariance_to_spline` | multisim universes + `num_decomp_knobs=N` | eigenmode knobs (`NAME_decomp_knob_k`, Gaussian) + `NAME_resid_cov` | yes, N |
+| `covariance_to_spline` | multisim universes + optional `num_decomp_knobs=N` (default: every mode above 1e-4 of the largest) | eigenmode knobs (`NAME_decomp_knob_k`, Gaussian) + `NAME_resid_cov` | yes, N |
 | `covariance_to_spline_uniform` | sum of `covariance` entries matched by `sources="regex"` + `num_decomp_knobs=N` (both mandatory) | N **un-pulled** leading-mode knobs inside `restrict` (default ±10σ) + residual cov; sources are not built separately | yes, N |
 | `binned_unconstrained` | nothing (linear) | one free, un-pulled scale per bin of `binning` (`NAME_bin<j>`, value = scale−1, box from `scale_range` [0,10]) shared by matched subchannels | yes, N |
 | `spline_cross_quad` | branch with CV + one universe per member pair | exact η_iη_j cross terms for the `splines="A, B, …"` group | no (couples members) |
 | `hist1d` / `hist2d` | ratio histogram(s) looked up in `xvar=`/`yvar=` | spline (mirrored ±1σ, or N knobs via `<HistVarFiles>`) | yes |
-| `explicit_spline` | per-knob weight formulas `weights=` (7 by default) | spline | yes |
+| `explicit_spline` | `weights=`: one numeric scale factor per knob (a flat normalisation at each knob; give as many as knobs, 7 by default) | spline | yes |
 | `external_covariance` / `external_covariance_to_spline` | matrix read from `filename=` | covariance / knobs | no / yes |
 
 Common attributes:
@@ -163,16 +169,16 @@ Common attributes:
 | `plotname` | label on plots (and the name used in `_global_fit.txt`) |
 | `tag` | group label: `--syst-list/--exclude-systs` by tag, and the fractional-systematics breakdown panels. Give every systematic one from a fixed list (flux, xsec, det, other, …) |
 | `binning` | `varN`; default `reco` = the fit variable **at process time**. Keep splines in the fit variable (a spline in true E is averaged through the unoscillated migration — wrong under oscillation). Exceptions: parameters defined in another variable (`binned_unconstrained` free flux in true E), and flux splines of the visible-decay models |
-| `knobvals="-3 -2 -1 0 1 2 3"` | knob values if not in the file. **Extreme knobvals become the fit bounds and throw range**: ±1σ-only inputs clamp the parameter to [−1, 1] |
+| `knobvals="-3 -2 -1 0 1 2 3"` | knob values; when given they always override the file's `NAME_sigma`. **Extreme knobvals become the fit bounds and throw range** unless `restrict=` is set: ±1σ-only inputs clamp the parameter to [−1, 1] |
 | `force_0_cv="true"` | the 0σ point is the CV (response 1) |
 | `prior=` / `center=` | Gaussian prior width/centre (default N(0,1)) |
-| `prior_type="uniform"` | no pull; floats freely inside **mandatory** `restrict="lo,hi"`; thrown flat; no prior/center/correlation allowed |
+| `prior_type="uniform"` | `type="spline"` only. No pull; floats freely inside **mandatory** `restrict="lo,hi"`; thrown flat; no prior/center/correlation allowed |
 | `restrict="lo,hi"` | parameter box (honoured everywhere since 2026-10-08) |
 | `apply_to_subchannel="regex"` | restrict ANY type to matching subchannels (non-matching: response exactly 1 / zero cov rows). The per-detector mechanism (`"_ICARUS_"`): the weight branch is only required (or read) in MCFiles that fill a matching subchannel, so the other detector's files need not carry it. Keyed by subchannel: cannot exempt one of two files sharing a subchannel (use `incl_systematics="false"`). Zero matches is fatal |
-| `include_only_weights="1,3"` | build this systematic's universes with only those `weight_N` factors (e.g. keep a CV tune already inside the universe weights out) |
+| `include_only_weights="1,3"` | build this systematic's universes with only those `weight_N` factors (e.g. keep a CV tune already inside the universe weights out). Only `spline`, `spline_to_covariance`, `explicit_spline`, `spline_cross_quad` and `<DetVarSection>` use it; other types silently ignore it |
 | `inflate=` | scale the response |
 | `smooth="sigma"` | Gaussian smoothing (in bins) of variation/CV ratios per subchannel (spline, spline_to_covariance, hist1d/2d) — for MC-noisy DetVars. Hashed |
-| `num_decomp_knobs`, `include_resid_cov` | eigenmode decomposition controls (a mode becomes a knob above 1e-4 of the largest eigenvalue; nothing is dropped unless `include_resid_cov="false"`, which warns) |
+| `num_decomp_knobs`, `include_resid_cov` | eigenmode decomposition controls, both optional (a mode becomes a knob above 1e-4 of the largest eigenvalue; nothing is dropped unless `include_resid_cov="false"`, which warns) |
 | `scale_range`, `sources`, `splines`, `mirror`, `xvar`, `yvar`, `filename`, `weights` | type-specific, see table above |
 
 `PATTERN:fraction` is split on the **last** colon, so regex syntax like `(?:…)` or
@@ -182,7 +188,7 @@ Norm systematics should be binned in the fit variable (a WARNING fires otherwise
 response is diluted by events outside that variable's range). `spline_cross_quad`
 members must be `type="spline"`, same binning, evenly spaced knobvals,
 `force_0_cv="true"`, same `apply_to_subchannel` and `include_only_weights`, no
-`inflate`; not supported with `--shapeonly`.
+`inflate` or `smooth`; not supported with `--shapeonly`.
 
 Selection on the command line: `--syst-list`/`--exclude-systs` accept XML names,
 plotnames or tags; a `covariance_to_spline`/`_uniform`/`binned_unconstrained`/
@@ -227,6 +233,11 @@ Not hashed (no re-process needed). **Fatal together with `--projector`.**
 - One DetVar name repeated across several sections is **one** systematic: each section
   supplies the response for its own subchannels; overlapping sections are averaged by
   POT-normalised CV. Every section must give the same knobvals.
+- `<variation knobval=…>` (default 1; unique per name within a section) — several
+  `<variation>`s with one name and different knobvals make a multi-knob response. A
+  `filename=`/`treename=` on `<DetVarSection>` applies to its `<cv>` and every
+  `<variation>`; otherwise each gives its own. `extra_weight="formula"` on the section
+  multiplies every event of that section's files.
 - DetVar caches: `TAG_detvar_props.bin`; one-sided DetVars (knob 0 and +1 only) sit on
   their lower bound at the CV — relevant for PROjector Hessians and pull pages.
 
@@ -262,11 +273,13 @@ covers filenames and knobvals, not histogram contents — re-run `process` after
 </data>
 ```
 
-Each channel gets one `data` subchannel (`mode_det_channel_data`). The data detector
-POT must match the MC's. `partial_load_frac` is refused on data. Cached as
-`TAG_data.bin`. `--use-fake-data` ignores it; `-d file` supplies data externally
-(plot). With real data, `-i` is ignored for the data (use `--inject-data` to reweight
-real data through a `<model>` inside `<data>`).
+Each channel gets one `data` subchannel (`mode_det_channel_data`). Set each data
+`<MCFile pot=>` to the detector POT (or `-1`) so every data event weighs 1; an embedded
+`<data>` inherits the MC's `<detector pot=>`, a separate data XML must repeat it exactly.
+`partial_load_frac` is refused on data. Cached as `TAG_data.bin`. `--use-fake-data`
+ignores it; `-d data.xml` supplies data from a separate XML instead (every subcommand;
+it wins over an embedded `<data>`). With real data, `-i` is ignored for the data (use
+`--inject-data` to reweight real data through a `<model>` inside `<data>`).
 
 ## 9. Statistical overlap between analyses
 
@@ -289,8 +302,9 @@ MCFile's `pot=`.
 - Target exposure on `<detector pot=>`, generated exposure on `<MCFile pot=>`.
 - Keep exposure out of `weight_N`; use `scale=` only for genuine extra factors
   (prescale), with a comment.
-- Beam-off/cosmics: convert spills/triggers to a POT-equivalent and put it in `pot=`
-  (avoid `pot="-1"` plus a hand-computed `scale=`, which ignores detector POT changes).
+- Beam-off/cosmics: convert spills/triggers to a POT-equivalent and put it in `pot=`.
+  `pot="-1"` ("leave unscaled") works only for data files; on an MC `<MCFile>` it gives
+  negative weights.
 - Exposure projections: `--scale _ICARUS_ 2` at run time (no re-process; note it only
   scales events inside variable 0's range).
 
@@ -303,6 +317,7 @@ Every split grows every matrix; don't split for cosmetics.
 
 **Fit variable.** Bin width ≳ resolution; avoid very-low-count bins under neyman
 (zero-data bins drop out); use `edges=` for non-uniform bins; watch MC N_eff per bin.
+A bin with no expected events at the CV is fatal (`--force` overrides; not recommended).
 
 **True L/E range** (models evaluate probabilities per true-L/E bin, at midpoints, in the
 default binned mode; events outside the range go into one under/overflow cell per
@@ -311,8 +326,8 @@ subchannel — a safety net that can still bias edge reco bins by several percen
   in GeV.
 - Upper edge ≈ L_max/E_min (e.g. ICARUS ~0.6 km: 3 km/GeV for E ≥ 0.2 GeV, 6 for
   ≥ 0.1 GeV; SBND ~0.11 km). Then run any subcommand: a WARNING appears when > 0.1% of
-  an oscillating subchannel's MC weight is out of range, naming the edge and the value
-  to move past. Rule-0 subchannels can be ignored.
+  any subchannel's MC weight is out of range, naming the subchannel, the edge and the
+  value to move past. It matters only for oscillating subchannels (rule 0 has P = 1).
 
 **True L/E bin width Δ** (uniform bins). Midpoints alias at
 Δm²_alias = π/(1.267 Δ): never scan within 10% of it, keep the scan top below half.
@@ -338,8 +353,11 @@ not — it is the way to refresh caches after a code fix or a change the hash ca
 
 ## 13. Parse-time refusals worth knowing
 
-Fatal at parse ("Invalid configuration", exit 1): `<bins2D>` after `<bins>`,
-`<WeightMaps>`, zero-match or invalid regex patterns, typo'd `associated_subchannel`,
-duplicate HistVar knobvals, invalid `<correlation>`s, `fit="true"` disagreements,
-template `subchannels=` matching nothing or claiming a subchannel twice, LBL attributes
-on non-LBL tags, `<prior>` on an unknown name. Unclaimed subchannels only WARN.
+Fatal at parse (exit 1, often after "Invalid configuration"): `<bins2D>` after `<bins>`,
+`<WeightMaps>`, unknown attributes, typo'd `associated_subchannel`, duplicate HistVar
+knobvals, invalid `<correlation>`s, `fit="true"` disagreements, template `subchannels=`
+matching nothing. Fatal only later — during `process` (after the CAFs are read) or when
+the systematics/model are built at the start of each run: zero-match or invalid
+`norm`/`flat`/`apply_to_subchannel` patterns, a template subchannel claimed twice, LBL
+attributes on non-LBL tags, `<prior>` on an unknown name, an unknown model tag.
+Unclaimed subchannels only WARN.

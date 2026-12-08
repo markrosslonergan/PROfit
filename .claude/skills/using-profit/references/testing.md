@@ -23,11 +23,11 @@ tests/run_short_tests.sh mine
 tests/compare_tags.sh ref mine          # → tests/runs/compare_ref_vs_mine.md
 ```
 
-- ~200 short seeded tests covering every workflow (process, global × metrics, profile,
+- ~220 short seeded tests covering every workflow (process, global × metrics, profile,
   surface ± AMR, plot variants, fc incl. profile FC and `--reuse`, the full fc-adaptive
   chain on one `-o`, PROjector, systematic selection, apply_to_subchannel, DetVar,
   regex patterns, LBL models, template, statistical overlap, priors, gradient checks,
-  covariance modes, parse-time refusals). Roughly 50 min single-threaded. Exit code =
+  covariance modes, parse-time refusals). Roughly 20–25 min single-threaded. Exit code =
   number of failures; `tests/runs/<TAG>/summary.txt` has PASS/FAIL, `logs/` per test.
 - Input: the **fake two-detector SBN MC** (`fake_sbn_v2.xml` + `fake_sbn_mc_{ND,FD}.root`,
   ~1 GB each). These are *not* in the git repo — ask on the #profit Slack channel. The
@@ -42,6 +42,9 @@ tests/compare_tags.sh ref mine          # → tests/runs/compare_ref_vs_mine.md
 - Many sections say "fails by design on binaries predating feature X" — a reference
   binary older than a feature fails those tests; that is expected.
 - `tests/README.md` describes every test.
+- Two standalone unit tests need neither ROOT nor the MC: `tests/test_CSRDoubleProduct.cxx`
+  (build line in tests/README.md) and `tests/test_PROsmooth.cxx` (build line in its
+  header). Compile and run them by hand; the suite does not.
 
 ## 2. Comparing runs
 
@@ -71,7 +74,9 @@ blind spots and false positives:
 - Reference binary: build the base commit in a separate `git worktree` (needs ROOT's
   `bin` on PATH at configure; offline builds can point
   `FETCHCONTENT_SOURCE_DIR_{EIGEN,LBFGSPP,TINYXML2}` at the main build's `_deps` with
-  `FETCHCONTENT_FULLY_DISCONNECTED=ON`), or copy `build/bin/PROfit` **and**
+  `FETCHCONTENT_FULLY_DISCONNECTED=ON`, and copy `_deps/sbnanaobj-src` and
+  `_deps/highfive-src` into the new build dir first — those two are plain `git clone`s
+  run at configure time, not FetchContent), or copy `build/bin/PROfit` **and**
   `PROfit_dict_rdict.pcm` aside before rebuilding; run the suite with `PROFIT_BIN=`.
 - Bitwise identity is a tool, not the goal: a numerical change may move bits if its
   correctness is demonstrated (derivation plus an independent numerical check). Pure
@@ -106,8 +111,9 @@ PROfit -x cfg.xml -t T scale-test                                 # timing: [SCA
 
 - Asimov global at no oscillation: χ² = 0, pulls 0, constrained best fit = best fit.
 - Injected signal recovered by `global` on Asimov.
-- Binned vs `--event-by-event` agree at no oscillation (~1e-4) when the kinematic
-  binning covers every event.
+- Binned vs `--event-by-event` agree at no oscillation (~1e-4); at oscillated points
+  they also need the kinematic binning to cover every event (the under/overflow cells
+  are approximate).
 - PROjector: projected Asimov global χ² = 0; systematics invisible to the pre-fit
   channels keep posterior width exactly 1.
 - Fixing every parameter (`--fix` all physics and splines, values via `--inject-cv`/
@@ -115,8 +121,9 @@ PROfit -x cfg.xml -t T scale-test                                 # timing: [SCA
   two config forms.
 - `--fixed-cov`/`--lndet`: pearson, stat-only, template scale pinned at 2 vs Asimov at 1,
   reference 1 ⇒ ln det term = N ln 2 and fixed χ² = 2 × variable.
-- Representation independence: a covariance vs the same covariance as all-mode
-  `covariance_to_spline` gives the same χ² and band up to MC noise.
+- Representation independence: a covariance vs the same covariance as
+  `covariance_to_spline` (knobs + residual) gives nearly the same χ² — deterministic, not
+  noise: suite t88 has 71.10 vs 71.05.
 - `_NC` model with nothing on rules 4–7 = its sibling, bitwise.
 - `LBL_3+1-vacuum_angles` at zero sterile mixing with `bin_average="0"` =
   `LBL_3nu-vacuum_angles`.

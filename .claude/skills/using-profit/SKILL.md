@@ -65,11 +65,11 @@ the code itself.
    column of "Choosing a workflow"). Profiles, surfaces and FC can take hours; try a
    small grid / few toys first, and run long jobs in the background with a log.
 4. **Always pass `--log run.log`** (plus `-w 3` for an INFO-level file log) and a
-   `--seed`. The log records the version, the command line, the χ² metric
-   (`PROfit chi2 metric: …`; builds before 2026-12-04 omit it), the resolved fitter
-   config, the covariance mode and the best-fit tables. Keep the exact command with
-   every result anyway. `scripts/summarize_log.py run.log` pulls out the lines that
-   matter.
+   `--seed`. The log records the version, `-x/-t/-o/-n` (not the full command line),
+   the χ² metric (`PROfit chi2 metric: …`; builds before 2026-12-04 omit it), the
+   resolved fitter config, the covariance mode and the best-fit tables. Keep the exact
+   command with every result. `scripts/summarize_log.py run.log` pulls out the lines
+   that matter.
 
 ## Command shape (get this right first)
 
@@ -103,14 +103,15 @@ PROfit -x cfg.xml -t TAG [GLOBAL OPTIONS] SUBCOMMAND [SUBCOMMAND OPTIONS]
 - **Parameter vector** = `[physics params, one per spline systematic]`. Most SBL
   physics params are fitted in **log10**. Inputs take **physical (linear) values**:
   `-i/--inject`, `--inject-cv`, `--fc-point`, `--cov-reference`, `--xlo/--xhi/--ylo/--yhi`.
-  Outputs print **fit-space** values: `_global_fit.txt`, best-fit tables, surface
-  `xval/yval` (log10 on log axes), `--cov-reference-file` input, `--curve-mode` points.
+  **Fit-space** values (log10 where the parameter is fitted in log10): `_global_fit.txt`,
+  best-fit tables, surface `xval/yval`, `--cov-reference-file` input, `--curve-mode`
+  points. FC.csv `best_*`/`cbest_*` and `FC_meta` `test_*` are physical.
   `--fix NAME` pins at the CV (no value). Spline params are in **σ units**.
   Covariance-type systematics are *not* parameters (marginalised in the χ² covariance).
 - **Data**: unless told otherwise, the "data" is the Asimov CV. `-i` injects a signal
   into fake data; `--inject-cv` changes the *prediction* instead; `--poisson-throw`
   and `--pseudo-experiment` fluctuate it; real data come from a `<data>` section in the
-  XML (or `-d file` for `plot` only) — then `-i` no longer changes the data;
+  XML (or `-d data.xml`, for every subcommand) — then `-i` no longer changes the data;
   `--use-fake-data` ignores real data.
 - **χ²** (default `neyman`): `rᵀM⁻¹r + spline pulls`, `M = stat + (fractional cov
   scaled by the prediction)`. Metrics: `neyman` | `pearson` | `CNP` | `poisson`.
@@ -125,7 +126,7 @@ PROfit -x cfg.xml -t TAG [GLOBAL OPTIONS] SUBCOMMAND [SUBCOMMAND OPTIONS]
 | Best fit + post-fit plots | `global` | 1–few min (most is the error band/MCMC) |
 | 1D Δχ² per parameter | `profile` (`--probe` adaptive) | ~18 fits × every parameter |
 | 2D Wilks contour | `surface --xvar … --yvar … --surface-amr` | hundreds–thousands of fits |
-| FC critical value at one point | `-i … fc -u 1000` | 2 fits × universes |
+| FC critical value at one point | `-i … fc -u 1000` | (2 fits + harmonic Δm² scan) × universes |
 | FC-corrected contour / Brazil band | `fc-adaptive --mode build-mesh → init-bank → asimov → brazil` (publication + grid recipe: `references/workflows.md` §6.1) | the big one; grid jobs |
 | ND constraint as prior for FD | `--projector-prefit "_ND_" global`, then `--projector file.bin <any>` | 2 stages |
 | Sensitivity band (Wilks) | `surface … --brazil-band` | ~1000× a surface |
@@ -179,10 +180,12 @@ plus a troubleshooting table by symptom/error: `references/gotchas.md`.
 2. **`--force` only skips the hash/metadata check**; it never rebuilds anything.
 3. **Determinism needs `-n 1 --seed N`.** Multithreaded runs are statistically
    equivalent, not bitwise identical; `-n` also shifts the global RNG stream.
-4. **`surface`/`fc-adaptive` default axes are `sinsq2thmm`/`dmsq`** (νμ
-   disappearance). For any other model pass `--xvar/--yvar` and ranges explicitly.
+4. **`surface`/`fc-adaptive` default axes are `sinsq2thmm`/`dmsq`** (νμ disappearance;
+   a default missing from the model falls back to parameter 1 (x) / 0 (y), warned). For
+   any other model pass `--xvar/--yvar` and ranges explicitly.
 5. **`fc` on a 3-physics-parameter model (3+1) tests the full 3D point** (3 dof)
-   unless you pass `--profile-params z`.
+   unless you pass `--profile-params z`; `fc-adaptive` refuses to run until every
+   non-axis physics parameter is in `--profile-params` or `--fix`'d.
 6. **All `fc-adaptive` stages of one study must share `-o`** (artifacts are keyed by
    it), and grid jobs must use **distinct `--seed`s** (duplicates are dropped at merge;
    `hadd`ed FC files are never deduplicated).
@@ -218,19 +221,20 @@ plus a troubleshooting table by symptom/error: `references/gotchas.md`.
 
 ## Reading results
 
-- `TAG_OUT_global_fit.txt`: first line `Global best fit: chi2 = …`, then
-  `name : value` in **fit space** (log10 physics, σ splines; norms by plotname).
+- `TAG_OUT_global_fit.txt`: `Global best fit: chi2 = …`, then `name : value` in
+  **fit space** (log10 only where the model fits log10; splines in σ, by plotname).
 - Dense `TAG_OUT_surface.txt`: header (`Dimensions`, `Fixed indices`, `Parameters`),
-  then `xval yval chi2 p0 p1 …` where `chi2` is **Δχ²** from the minimum and x/y are
-  fit-space (log10 on log axes). AMR `TAG_OUT_surface_amr.txt`: one row per mesh
-  point, `x_phys y_phys delta_chi2 chi2_abs` — despite the header name, x/y are also
-  scan-space (log10 on log axes) — plus a `# delta_chi2 baseline` line.
-- `TAG_OUT_FC.csv`: per universe `chi2_osc` (free fit), `chi2_syst` (fit at the
-  tested point) → Δχ² = `chi2_syst − chi2_osc` (for `--gof` runs the statistic is
-  `chi2_syst`). `TAG_OUT_FC_meta.txt` records the tested point, metric, seed, version.
+  then `xval yval chi2 p0 p1 …`: `chi2` is **Δχ²** from the minimum, x/y fit-space
+  (log10 iff the parameter is, whatever `--logx/--linx`). AMR `TAG_OUT_surface_amr.txt`:
+  `x_phys y_phys delta_chi2 chi2_abs` per mesh point (x/y fit-space despite the name)
+  plus a `# delta_chi2 baseline` line.
+- `TAG_OUT_FC.csv`: per universe `chi2_osc` (free fit), `chi2_syst` (fit at the tested
+  point) → Δχ² = `chi2_syst − chi2_osc` (`--gof`: `chi2_osc` = −999, statistic `chi2_syst`).
+  `TAG_OUT_FC_meta.txt` records the tested point, metric, seed, version. fc-adaptive
+  `TAG_OUT_asimov_contours.root`: contour TGraphs per CL + per-cell `cells` TTree (physical).
 - Bundled helpers (pure Python, no ROOT needed):
   - `scripts/summarize_log.py LOG` — version, covariance mode, best-fit χ², ndf,
-    FC quantiles, warning/error counts.
+    FC quantiles, observed FC/GOF values and p-values, warning/error counts.
   - `scripts/surface_contours.py FILE --levels 2.30 5.99 [--raster] [--png out.png]`
     — contour crossings per row, optional raster (1-dof per Δm² row) limits and plot.
   - `scripts/fc_quantiles.py TAG_OUT_FC.csv [--observed X]` — critical values with
@@ -241,7 +245,7 @@ plus a troubleshooting table by symptom/error: `references/gotchas.md`.
 
 ## Validating a new or edited XML
 
-1. `plot --legend-counts`: subchannel stacks and counts match the analysis note.
+1. `--legend-counts plot`: subchannel stacks and counts match the analysis note.
 2. `-i <large signal> plot`: only the intended subchannels move (`model_rule`).
 3. Binned vs `--event-by-event` at no oscillation and a few signal points.
 4. Asimov `global` at no oscillation: χ² ≈ 0, all pulls 0.

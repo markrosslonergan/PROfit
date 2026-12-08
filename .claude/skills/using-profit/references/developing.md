@@ -24,8 +24,9 @@ portable summary.
 - `src/` — library `PROfitLib`; models in `src/PROmodels/` (+ `inc/PROmodels/`),
   metrics in `src/PROmetrics/` (+ `inc/PROmetrics/`).
 - `bin/` — the single `PROfit` executable: `PROfit_cli.cxx` (all options, `PROpt`),
-  `PROfit_setup.cxx` (shared setup chain: config → caches → model → systs → data/
-  injection → PROjector hook → CV params → bounds/`--fix` → metric), `PROfit_fit.cxx`
+  `PROfit.cxx` (`main()`, the shared setup chain: config → caches → model → systs → data/
+  injection → PROjector hook → CV params → bounds/`--fix` → metric), `PROfit_setup.cxx`
+  (the helpers that chain calls), `PROfit_fit.cxx`
   (`run_global_fit`, `draw_fit_result`), one `PROfit_<subcmd>.cxx` per subcommand,
   `PROfit_common.h` (private to bin/). Keep new features as thin calls into library code
   hooked into the setup chain.
@@ -34,6 +35,9 @@ portable summary.
 - Build: `cmake --build build --target PROfit -jN` (lower N if the link OOMs).
   Version: `project(VERSION)` + `PROFIT_VERSION_SUFFIX` in `CMakeLists.txt` → generated
   `inc/PROversion.h`.
+- A new library `.cxx` goes into **both** `add_library(PROfitLib …)` lists in
+  `src/CMakeLists.txt` (the MPI and non-MPI branches); a new `bin/` source into
+  `bin/CMakeLists.txt`. Headers in `inc/` are globbed.
 
 ## 2. Data flow and key classes
 
@@ -64,8 +68,8 @@ Data (`PROdata`) is always collapsed; MC (`PROspec`) is uncollapsed until χ²/p
 
 - **Parameter order is load-bearing**: `[physics, splines in spline_names order]`;
   seeds, banks, constraints index by it.
-- **`PROmetric`'s copy constructor is a deliberate no-op** — base state (bounds, fixed
-  flags, active bins) does not survive copies. Use `Clone()`.
+- **`PROmetric`'s copy constructor does not copy the bounds** — `lb/ub` and `is_fixed` do
+  not survive copies (active bins and physics priors do). Use `Clone()`.
 - The fit-region mask and covariance options live on `PROconfig` and are **snapshotted
   by metric constructors** — set them before any metric exists; that is how they reach
   FC/AFC/brazil workers, which build fresh metrics.
@@ -95,20 +99,28 @@ Data (`PROdata`) is always collapsed; MC (`PROspec`) is uncollapsed until χ²/p
 - Single-Δm² sine-kernel models are *recipes* in `PROmodels/PROmodelSine.{h,cxx}`
   evaluated by `PROsineModel` (amplitude + Jacobian lambdas). Converted recipes copy the
   legacy floating-point expression order verbatim for bitwise identity — don't tidy them.
-- Otherwise subclass `PROmodel` (see `PROmodelLBL3p1` for a full example). Provide
-  `param_names`, `pretty_param_names`, `lb/ub`, `default_val`, `is_log10`, rules,
-  `get_probs`, and ideally a closed-form `get_probs_grad` (then `has_analytic_gradient()`
-  = true, enabling grad-* presets). Put the fast-oscillating Δm² at parameter index 0
+- Otherwise subclass `PROmodel` (see `PROmodelLBL3p1` for a full example). The
+  constructor sets `nparams`, `ivars`, `param_names`, `pretty_param_names`,
+  `pretty_param_units`, `lb/ub`, `default_val`, `is_log10`, `prob_types`/`model_functions`,
+  calls `build_param_index()` and `build_hists_and_combined()` (set
+  `truth_overflow_cells = false` first if the model needs a uniform truth grid). Implement
+  `get_probs`, and ideally a closed-form `get_probs_grad` — then override
+  `has_analytic_gradient()` to return true (the base returns `nparams == 0`), enabling the
+  grad-* presets. Put the fast-oscillating Δm² at parameter index 0
   (harmonic seed scan). Optional: `model_constraint`, `derived_quantities` (priors),
   `degenerate_variants` (seeding), `wants_preconditioning()`.
-- Register the tag in `get_model_from_string` and, for renames, `canonicalize_model_tag`.
+- Register the tag in `construct_model` (src/PROmodel.cxx; sine recipes in
+  `find_sine_recipe`'s registry, PROmodelSine.cxx), add it to that function's
+  "Unrecognized model name" list and the tag list in `get_model_from_string`'s doxygen
+  (inc/PROmodel.h), and, for renames, to `canonicalize_model_tag`.
 - Validate: probabilities vs an independent calculation, binned vs `--event-by-event`,
   `scale-test --tests gradcheck`, recovery of an injected Asimov point; add a suite test
   and a tutorial Appendix B entry.
 
 ## 5. Adding a metric or fit feature
 
-- Covariance metrics: subclass `PROcovariance`, override `statisticalVariances` (and,
+- Covariance metrics: subclass `PROcovariance`, implement `Clone()` (pure virtual; the
+  existing metrics re-run their constructor), override `statisticalVariances` (and,
   for prediction-dependent variances, `statisticalVariancesDependOnPrediction`,
   `statisticalVarianceSlope` for the analytic gradient, `singleChannelStatVariances`,
   `analyticFallbackMode`). Register the canonical name in `canonicalizeMetricName` and
@@ -122,8 +134,10 @@ Data (`PROdata`) is always collapsed; MC (`PROspec`) is uncollapsed until χ²/p
 ## 6. Serialization, hashing and compatibility
 
 - Caches are boost binary archives (`_prop`, `_syst`, `_data`, AFC `_mesh/_bank/_brazil`,
-  PROjector constraints) with Eigen serializers in `inc/PROserial.h`. Bump
-  `BOOST_CLASS_VERSION` when adding fields and keep old versions loadable.
+  PROjector constraints) with Eigen serializers in `inc/PROserial.h`. When adding fields,
+  bump `BOOST_CLASS_VERSION` (SystStruct, PROpeller, PROjectorConstraint) — the AFC
+  mesh/bank/brazil files carry their own `MAGIC` + `VERSION` header instead — and keep old
+  versions loadable.
 - Members that are serialized must be initialised (uninitialised memory makes caches
   non-deterministic).
 - The hash covers XML only: a change to what a cache *means* silently invalidates old
