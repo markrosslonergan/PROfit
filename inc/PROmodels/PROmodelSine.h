@@ -30,6 +30,15 @@
  *     SBL_3+1_sinsq2thmue [3+1_3C]   — 3+1 reparameterised around one headline
  *                                       amplitude (ee, mumu, mue respectively) plus a
  *                                       second shape parameter (sinsqth24, sB, xi).
+ *   - SBL_3+1_nueeff                 — 3+1 in dmsq, asinh_nueeff = asinh(x/L) with the
+ *                                       effective BNB nu_e amplitude
+ *                                       x = A sin^2(2theta_mue) - sin^2(2theta_ee),
+ *                                       and the profiled f14 in [0,1], which places
+ *                                       sin^2(2theta_ee) log-wise along the allowed
+ *                                       range at that x (see make_3p1_nueeff in
+ *                                       src/PROmodels/PROmodelSine.cxx). Options
+ *                                       amp_ratio (A, default 200) and amp_linthresh
+ *                                       (L, default 1).
  *   - SBL_2flav_numudis_NC [NCnumudisapp]
  *                                     — single-channel nu_mu -> nu_s NC disappearance,
  *                                       P = 1 - sin^2(2theta_mus) sin^2 x.
@@ -173,6 +182,13 @@ struct SineModelRecipe {
     /// Optional parameter constraint (empty = none); metrics return their invalid
     /// sentinel when it evaluates to 0.
     std::function<int(const PROsineModel&, const Eigen::VectorXf&)> constraint;
+    /// Numeric <model> attributes this recipe accepts, as (name, default); read in the
+    /// lambdas through PROsineModel::option(index), index = position in this list.
+    /// Any other <model> option is fatal for a sine-kernel model.
+    std::vector<std::pair<const char*, float>> options;
+    /// Optional hook run at the end of construction (options resolved, lb/ub/default_val
+    /// filled from the parameter table), e.g. to set bounds that depend on the options.
+    std::function<void(PROsineModel&)> setup;
 };
 
 /**
@@ -198,9 +214,14 @@ public:
      *                      Must contain the key "L/E".
      * @param recipe        The model definition; must outlive this object
      *                      (registry recipes have static storage).
+     * @param options       Numeric <model> attributes (config.m_model_options); every key
+     *                      must be one of recipe.options, else fatal.
      */
     PROsineModel(const PROpeller &prop, const std::map<std::string,int> &parameter_map,
-                 const SineModelRecipe &recipe);
+                 const SineModelRecipe &recipe, const std::map<std::string,double> &options = {});
+
+    /** @brief Value of the recipe's option @p i (see SineModelRecipe::options). */
+    float option(size_t i) const { return option_vals_[i]; }
 
     Eigen::MatrixXf get_probs(const Eigen::VectorXf &phys, const std::vector<std::vector<float>> &var_arrs) const override;
 
@@ -215,6 +236,7 @@ private:
     size_t J_ = 0;                                        ///< Number of probability columns.
     std::array<ProbForm, kMaxSineChannels> forms_{};      ///< Per-column form, from the channel table.
     std::vector<uint8_t> osc_channels_;                   ///< Non-Null column indices.
+    std::vector<float> option_vals_;                      ///< Resolved recipe options, recipe order.
 
     /** @brief Scalar per-event probability backing model_functions (base FD / pybind only). */
     float channel_prob(size_t c, const Eigen::VectorXf &phys, float le) const;

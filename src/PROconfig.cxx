@@ -2256,6 +2256,8 @@ int PROconfig::LoadFromXML(const std::string &filename){
             {"electron_fraction", std::nextafter(0.0, 1.0), 1.0,                                false, "a number in (0, 1]"},
             {"n_newton",          0.0,                      10.0,                               true,  "an integer in [0, 10]"},
             {"bin_average",       0.0,                      1.0,                                true,  "0 or 1"},
+            {"amp_ratio",         std::nextafter(1.0, 2.0), std::numeric_limits<double>::max(), false, "a number > 1 (SBL_3+1_nueeff A)"},
+            {"amp_linthresh",     std::nextafter(0.0, 1.0), std::numeric_limits<double>::max(), false, "a number > 0 (SBL_3+1_nueeff L)"},
         };
         for (const tinyxml2::XMLAttribute* attr = pModel->FirstAttribute(); attr; attr = attr->Next()) {
             std::string name = attr->Name();
@@ -2277,7 +2279,7 @@ int PROconfig::LoadFromXML(const std::string &filename){
             }
             if (std::find(expected_attrs.begin(), expected_attrs.end(), name) == expected_attrs.end()) {
                 log<LOG_ERROR>(L"%1% || ERROR! Attribute [%2%] in the <model> element is not expected.") % __func__ % name.c_str()  ;
-                log<LOG_ERROR>(L"%1% || -- Check spelling: allowed attributes are %2% plus the model options baseline, density, electron_fraction, n_newton, bin_average") % __func__ % expected_attrs ;
+                log<LOG_ERROR>(L"%1% || -- Check spelling: allowed attributes are %2% plus the model options baseline, density, electron_fraction, n_newton, bin_average, amp_ratio, amp_linthresh") % __func__ % expected_attrs ;
                 throw std::invalid_argument(std::string("<model> attribute not allowed : ") + name);
             }
         }

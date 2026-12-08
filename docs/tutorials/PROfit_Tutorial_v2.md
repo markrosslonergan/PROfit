@@ -1,8 +1,8 @@
 # PROfit v3 Walk-Through Tutorial
 
 This tutorial walks through the full PROfit v3 workflow, from the conceptual
-building blocks and XML configuration all the way to Feldman-Cousins and the
-PROjector two-stage fit. Every plot shown here can be regenerated with the
+building blocks and XML configuration all the way to Feldman-Cousins, the
+PROjector two-stage fit, and sideband-only fit regions. Every plot shown here can be regenerated with the
 companion script [`make_tutorial_plots.sh`](make_tutorial_plots.sh) in this
 directory; the embedded images live in [`figures/`](figures/) and are rendered
 from those PDFs by [`make_tutorial_figures.sh`](make_tutorial_figures.sh) —
@@ -86,7 +86,8 @@ sed -E 's|filename="[^"]*(fake_sbn_mc_[NF]D\.root)"|filename="/path/to/mc/\1"|' 
 8. [Subcommand `surface` — 2D Wilks surfaces and AMR](#8-subcommand-surface--2d-wilks-surfaces-and-amr)
 9. [Feldman-Cousins: `fc` and `fc-adaptive`](#9-feldman-cousins-fc-and-fc-adaptive)
 10. [PROjector — two-stage pre-fit / projected fits](#10-projector--two-stage-pre-fit--projected-fits)
-11. [PROletariat — grid submission: `proletariat`](#11-proletariat--grid-submission-proletariat)
+11. [Fit regions — sideband-only fits and constrained predictions](#11-fit-regions--sideband-only-fits-and-constrained-predictions)
+12. [PROletariat — grid submission: `proletariat`](#12-proletariat--grid-submission-proletariat)
 
 Appendices:
 
@@ -139,7 +140,7 @@ PROsyst (splines + fractional covariances)      PROpeller (per-event MC)
                    ▼
    PROfitter (Latin hypercube → particle swarm → L-BFGS-B)
                    ▼
-   global fit / profile / surface / FC / adaptive-FC / PROjector
+   global fit / profile / surface / FC / adaptive-FC / PROjector / fit regions
                    ▼
    <TAG>_<out>_*.root, *.pdf, *.txt
 ```
@@ -156,7 +157,7 @@ subchannel has a *fullname* of the form
 ```
 
 Everywhere PROfit accepts a "pattern" (background subtraction, POT scaling,
-PROjector channel selection, flat/norm systematics, `apply_to_subchannel=`)
+PROjector and `--fit-region` channel selection, flat/norm systematics, `apply_to_subchannel=`)
 it matches it against these fullnames as an **unanchored regex**
 (`std::regex_search`, ECMAScript). A plain substring is a valid regex and
 behaves exactly as before: `"_ND_"` matches everything in the near detector;
@@ -734,7 +735,7 @@ Subcommands:
   mcmc         Standalone MCMC posteriors. Work in progress and not fully functional yet: not for results.
   protest      Testing ground for rapid quick tests (developer scratch space).
   scale-test   Run timing benchmarks for FillSpectra / metric / fit hot paths.
-  proletariat  Stage, tar, and submit grid jobs (section 11).
+  proletariat  Stage, tar, and submit grid jobs (section 12).
 ```
 
 ### Correlated spline priors: `<correlation>`
@@ -2310,7 +2311,135 @@ Note that autocorrelation and harmonic scan plots will not be filled properly wi
 
 ---
 
-# 11. PROletariat — grid submission: `proletariat`
+# 11. Fit regions — sideband-only fits and constrained predictions
+
+A classic analysis check: fit **only** the sideband channels, then ask how
+well the sideband-constrained prediction describes the channels the fit never
+saw (the signal region, or a validation sample). `--fit-region` does this in
+one step. Unlike PROjector it keeps the data outside the fit region, adds no
+parameters (covariance systematics are constrained analytically, not promoted
+to splines), and needs no second stage.
+
+### Fitting only the sidebands
+
+```bash
+PROfit -x tutorial.xml -t TUT -o fr --seed 405 -n 8 \
+    -i dmsq 1 sinsq2thme 0.01 \
+    --fit-region "_numu_" global
+# → TUT_fr_PROglobal_FitRegion.pdf (+ the usual TUT_fr_PROglobal_* outputs)
+```
+
+What happens: the channels matching `_numu_` (same pattern rules as
+PROjector — unanchored regex, **whole channels** only) become the fit region,
+and every χ² is restricted to their bins. The other channels' data is kept.
+The mask is honored everywhere — `profile`, `surface`, `fc`, `fc-adaptive` all
+run as sideband-only fits, their physics parameters floating as usual — but
+only `global` and `plot` produce the constraint report below, and for those
+two physics is fixed at CV (pass `--fit-region-float-physics` to float it).
+
+Here the injected νe appearance signal lives only in the νe channels, so the
+νμ sideband fit cannot see it; the νe channels are where it should show up.
+
+### The constrained prediction and its χ²
+
+After the fit, the default *evaluation region* (every channel outside the fit
+region, here the two νe channels) is tested with the Gaussian conditional
+constraint. Linearizing the prediction about the best fit, with the
+Gaussian-prior splines and the covariance-type systematics together giving a
+systematic covariance V and a prior prediction m, the evaluation bins S are
+conditioned on the fit-region data d_B:
+
+```
+m_S'  = m_S + V_SB (C_B + V_BB)^-1 (d_B - m_B)      constrained prediction
+V_SS' = V_SS - V_SB (C_B + V_BB)^-1 V_BS            constrained systematic covariance
+χ²    = (d_S - m_S')^T (C_S + V_SS')^-1 (d_S - m_S')     ndf = |S|
+```
+
+C is the metric's own statistical variance (neyman: the data; CNP, pearson
+as usual). Since the evaluation data never entered the fit, the χ² has one
+degree of freedom per evaluated bin (minus one per channel with
+`--shapeonly`). The log reports it before and after the constraint, overall
+and per channel:
+
+```
+Conditioned on 68 fit-region bins; 14 Gaussian-prior spline(s) propagated, 0 free (uniform-prior) spline(s) constrained by the fit region alone, 0 held fixed.
+Fit region, post-fit       : chi2 = 0 (ndf = 68 bins - 0 phys - 0 uniform - 0 shape = 68, p = 1)
+Fit region, linearised     : chi2 = 0 (matches the fit chi2 when the model is ~linear about the fit point)
+Eval region, pre-constraint : chi2 = 8.53388 / 32 (p = 0.999989)
+Eval region, post-constraint: chi2 = 8.98348 / 32 (p = 0.99998)
+  nu_ND_nue : pre 2.56498 / 16 (p = 0.999941)   post 2.82586 / 16 (p = 0.999887)
+  nu_FD_nue : pre 5.39055 / 16 (p = 0.993444)   post 5.84422 / 16 (p = 0.989693)
+```
+
+This is Asimov fake data, so without the injection every χ² would be 0: the
+evaluation χ² is purely the cost of the injected signal. It grows after the
+constraint because the sideband shrinks the systematic band under the excess.
+The same effect is visible bin by bin in the plot:
+
+<img src="figures/TUT_fr_PROglobal_FitRegion.png" width="800"/>
+
+*`TUT_fr_PROglobal_FitRegion.pdf`, page 2 — FD νe data against the
+pre-constraint (hatched) and sideband-constrained (blue) prediction. The ratio
+panel is data / constrained prediction. One page per evaluation channel, plus
+a final page comparing the pre- and post-constraint systematic covariances.*
+
+The histograms and both covariances are also written to `TUT_fr_PROglobal.root`
+(`fit_region_*`). The ordinary post-fit plots (`TUT_fr_PROglobal_hists.pdf`)
+show the constrained band in the evaluation channels too, since their post-fit
+band is conditioned on the fit-region data.
+
+Two built-in checks:
+
+* **Linearity.** The "linearised" fit-region χ² should track the actual fit
+  χ². A large gap means the splines are strongly non-linear about the fit point
+  and the Gaussian constraint is approximate.
+* **Closure.** With physics fixed, χ²_post-constraint = χ²_min(joint fit) −
+  χ²_min(fit-region fit) for a linear model. Running the same data once with
+  `--fit-region` and once without (plus `--fix` on the physics parameters) is a
+  quick end-to-end check on a new setup.
+
+### Options
+
+* `--eval-region "FD_nue"` — evaluate only these channels (must not overlap
+  the fit region; the default is everything outside it).
+* `--blind-eval` — zero the data outside the fit region and report only the
+  constrained prediction, e.g. before unblinding (not with `--shapeonly`, which
+  normalises the prediction onto that data):
+
+  ```
+  nu_FD_nue : total events pre 58.4618 +/- 7.74117 (syst) -> post 58.4618 +/- 6.62346 (syst)
+  ```
+* `--fit-region-float-physics` — float physics in the sideband fit; the
+  constraint is then evaluated at the fitted physics point.
+* `plot` instead of `global` — no fit at all: the same constraint is evaluated
+  analytically about the CV and drawn to `<TAG>_<out>_PROplot_FitRegion.pdf`.
+  For a linear model this equals the fitted result.
+
+### Rules and caveats
+
+* Patterns must select whole channels; an empty pattern, a pattern matching
+  every channel, or a channel in both `--fit-region` and `--eval-region`, is
+  refused.
+* `--fix`ed splines (and physics parameters) are held at their fit values.
+  Uniform-prior splines (`prior_type="uniform"`, `binned_unconstrained`) have
+  no prior prediction: the pre-constraint prediction takes them at their fit
+  values, and in the constraint the fit region alone determines them (they
+  enter with the variance of their allowed range, W²/12).
+* Data with statistical-overlap cells is not supported (no report is made).
+  With `--frozen-cov` the covariance systematics are still evaluated at the
+  fit point, as for the post-fit bands.
+* Bins with zero statistical variance (zero data under neyman) are drawn but
+  left out of the χ², exactly as the fit metric does.
+* `-c poisson` has no covariance term, so the evaluation χ² is Gaussian with
+  pearson-style (prediction) statistical errors.
+* PROjector's stage-1 pre-fit uses the same fit-region machinery with the
+  remaining data blinded; use PROjector when you need the saved posterior as a
+  prior for downstream FC/surface studies, `--fit-region` for a sideband →
+  signal-region comparison.
+
+---
+
+# 12. PROletariat — grid submission: `proletariat`
 
 Everything above runs on one machine. For the artifacts that are genuinely
 expensive at scale — FC PE banks above all — the workflow is: ship PROfit and
@@ -2720,6 +2849,45 @@ contours); `xi` is the log geometric ratio ξ = ½·log(|Ue4|²/|Uμ4|²)
 | 0 | `dmsq` [eV²] | log10 | 10⁻² – 10² | 10⁻² |
 | 1 | `sinsq2thmue` | log10 | 0 – ~1 | 10⁻⁸ |
 | 2 | `xi` | **linear** | −10 – 10 | 0 |
+
+### `SBL_3+1_nueeff` — effective BNB νe amplitude vs Δm²
+
+Full 3+1 physics (rules **0–3**, as in `SBL_3+1_angles`), re-parameterized
+around the effective amplitude of a BNB νe sample. With S = sin²(Δm²₄₁L/4E):
+
+  N_obs(νe) = N_beam(νe)·P_ee + N_beam(νμ)·P_μe
+  ⇒ [N_obs(νe) − N_beam(νe)] / N_beam(νe) = (A·sin²2θμe − sin²2θee)·S,
+
+where A = N_beam(νμ)/N_beam(νe) ≈ 200 for the BNB. The bracket is the effective
+amplitude,
+
+  x = A·sin²2θμe − sin²2θee.
+
+x > 0 is a net νe excess and x < 0 a net deficit. The scan axis is `asinh_nueeff` = asinh(x/L), a
+smooth symlog (linear for |x| ≪ L, logarithmic beyond), so a plain linear ROOT
+axis (`--linx`) shows both signs and many decades. f14 is the complementary parameter to
+minimize/profile over, ranging from 0 to 1: at fixed x it places sin²2θee log-uniformly
+between its smallest allowed value (f14 = 0) and 1 (f14 = 1), with
+sin²2θμe = (x + sin²2θee)/A. Every point of the 3+1 triangle 0 ≤ sin²2θμe ≤ sin²2θee ≤ 1
+is reached exactly once (down to sin²2θee = 10⁻¹²).
+
+The defaults (asinh_nueeff = asinh(−10⁻¹²/L), f14 = 0) give sin²2θee = 10⁻¹²,
+sin²2θμe = 0: no oscillation. x = 0 itself is not the null: it is the line where νe
+appearance and disappearance cancel in the BNB νe sample, sin²2θμe = sin²2θee/A, so it
+carries νμ disappearance. That comes from the physics, not from the parameterization.
+
+`<model>` options: `amp_ratio` = A (default 200) and `amp_linthresh` = L (default 1);
+the `asinh_nueeff` bounds follow them.
+
+| # | name | fit space | bounds | default |
+|---|---|---|---|---|
+| 0 | `dmsq` [eV²] | log10 | 10⁻² – 10² | 10⁻² |
+| 1 | `asinh_nueeff` | **linear** | asinh(−1/L) – asinh((A−1)/L) | asinh(−10⁻¹²/L) |
+| 2 | `f14` | **linear** | 0 – 1 | 0 |
+
+```bash
+PROfit -x cfg.xml -t tag surface --xvar asinh_nueeff --yvar dmsq --linx --xlims -0.88 5.99
+```
 
 ### NC-disappearance models (September 2026)
 
