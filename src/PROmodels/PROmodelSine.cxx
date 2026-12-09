@@ -13,6 +13,8 @@
 #include "PROmodels/PROmodelSine.h"
 
 #include <cmath>
+#include <cstring>
+#include <unordered_map>
 #include <limits>
 
 namespace PROfit {
@@ -51,6 +53,7 @@ PROsineModel::PROsineModel(const PROpeller &prop, const std::map<std::string,int
         model_constraint = [this](const Eigen::VectorXf &v) { return recipe_.constraint(*this, v); };
 
     build_hists_and_combined(prop);
+    build_unique_grid();
 
     nparams = recipe.params.size();
     if(nparams == 0 || nparams > kMaxSineParams) {
@@ -110,6 +113,25 @@ float PROsineModel::cell_sin2(float freq, float le, float hw, float *ds2_dfreq) 
     return (float)(0.5 * (1.0 - std::cos(x2) * S));
 }
 
+void PROsineModel::build_unique_grid() {
+    const std::vector<float> &le = phys_grid[0];
+    const std::vector<float> &hw = phys_axes_hw[0];
+    uniq_le_.clear(); uniq_hw_.clear();
+    uniq_of_.assign(le.size(), 0);
+    // Keyed on the exact bits, so a point's value never changes by being shared.
+    std::unordered_map<uint64_t, uint32_t> seen;
+    for(size_t i = 0; i < le.size(); ++i) {
+        uint32_t a, b;
+        std::memcpy(&a, &le[i], sizeof a);
+        std::memcpy(&b, &hw[i], sizeof b);
+        const auto [it, inserted] = seen.emplace((uint64_t)a << 32 | b, (uint32_t)uniq_le_.size());
+        if(inserted) { uniq_le_.push_back(le[i]); uniq_hw_.push_back(hw[i]); }
+        uniq_of_[i] = it->second;
+    }
+    log<LOG_INFO>(L"%1% || Binned grid: %2% points, %3% distinct L/E points evaluated per call.")
+        % __func__ % le.size() % uniq_le_.size();
+}
+
 Eigen::MatrixXf PROsineModel::get_probs(const Eigen::VectorXf &phys, const std::vector<std::vector<float>> &var_arrs) const {
     const auto &le_arr = var_arrs[0];
 
@@ -118,36 +140,47 @@ Eigen::MatrixXf PROsineModel::get_probs(const Eigen::VectorXf &phys, const std::
     recipe_.amps(*this, phys, amp);
     const float freq = 1.266932679f * amp.dmsq;
 
+    // One point's row. Underflow/overflow cells of the binned grid (hw > 0) are averaged over their spread.
+    auto fill_row = [&](Eigen::MatrixXf &out, Eigen::Index row, float le, float hw) {
+        if(hw > 0) {
+            const float s2 = cell_sin2(freq, le, hw, nullptr);
+            for(size_t c = 0; c < J_; ++c)
+                out(row, c) = forms_[c] == ProbForm::Null ? 1.0f
+                            : forms_[c] == ProbForm::Appearance ? amp.A[c] * s2 : 1.0f - amp.A[c] * s2;
+            return;
+        }
+        const float sinterm = std::sin(freq * le);
+        for(size_t c = 0; c < J_; ++c) {
+            switch(forms_[c]) {
+                case ProbForm::Null:
+                    out(row, c) = 1.0f;
+                    break;
+                case ProbForm::Appearance:
+                    out(row, c) = amp.A[c] * sinterm * sinterm;
+                    break;
+                case ProbForm::Disappearance:
+                    out(row, c) = 1.0f - amp.A[c] * sinterm * sinterm;
+                    break;
+            }
+        }
+    };
+
     // Column-major (Eigen default) is REQUIRED: probs.data() is consumed flattened
     // as [col0|col1|...] against H_combined (see FillSpectra, src/PROcess.cxx).
     Eigen::MatrixXf probs(le_arr.size(), J_);
 
-    // Underflow/overflow cells of the binned grid (hw > 0) are averaged over their spread.
-    const std::vector<float> *hw = &var_arrs == &phys_grid ? &phys_axes_hw[0] : nullptr;
-
-    for(size_t i = 0; i < le_arr.size(); ++i) {
-        if(hw && (*hw)[i] > 0) {
-            const float s2 = cell_sin2(freq, le_arr[i], (*hw)[i], nullptr);
-            for(size_t c = 0; c < J_; ++c)
-                probs(i, c) = forms_[c] == ProbForm::Null ? 1.0f
-                            : forms_[c] == ProbForm::Appearance ? amp.A[c] * s2 : 1.0f - amp.A[c] * s2;
-            continue;
-        }
-        const float sinterm = std::sin(freq * le_arr[i]);
-        for(size_t c = 0; c < J_; ++c) {
-            switch(forms_[c]) {
-                case ProbForm::Null:
-                    probs(i, c) = 1.0f;
-                    break;
-                case ProbForm::Appearance:
-                    probs(i, c) = amp.A[c] * sinterm * sinterm;
-                    break;
-                case ProbForm::Disappearance:
-                    probs(i, c) = 1.0f - amp.A[c] * sinterm * sinterm;
-                    break;
-            }
-        }
+    const bool binned_grid = &var_arrs == &phys_grid;
+    if(binned_grid && uniq_of_.size() == le_arr.size()) {
+        Eigen::MatrixXf u(uniq_le_.size(), J_);
+        for(size_t k = 0; k < uniq_le_.size(); ++k)
+            fill_row(u, (Eigen::Index)k, uniq_le_[k], uniq_hw_[k]);
+        for(size_t c = 0; c < J_; ++c)
+            for(size_t i = 0; i < le_arr.size(); ++i)
+                probs(i, c) = u(uniq_of_[i], c);
+        return probs;
     }
+    for(size_t i = 0; i < le_arr.size(); ++i)
+        fill_row(probs, (Eigen::Index)i, le_arr[i], binned_grid ? phys_axes_hw[0][i] : 0.0f);
     return probs;
 }
 
@@ -161,18 +194,16 @@ std::vector<Eigen::MatrixXf> PROsineModel::get_probs_grad(const Eigen::VectorXf 
     const float freq = k * jac.dmsq;
     const bool hoisted = (recipe_.grad_style == GradStyle::HoistedPhase);
 
-    std::vector<Eigen::MatrixXf> grads(nparams, Eigen::MatrixXf::Zero(le_arr.size(), J_));
-    const std::vector<float> *hw = &var_arrs == &phys_grid ? &phys_axes_hw[0] : nullptr;
-    for(size_t i = 0; i < le_arr.size(); ++i) {
-        const float le = le_arr[i];
-        if(hw && (*hw)[i] > 0) {
+    // One point's row of every parameter's matrix; hw > 0 marks an underflow/overflow cell.
+    auto fill_row = [&](std::vector<Eigen::MatrixXf> &out, Eigen::Index i, float le, float hw) {
+        if(hw > 0) {
             float ds2;
-            const float s2 = cell_sin2(freq, le, (*hw)[i], &ds2);
+            const float s2 = cell_sin2(freq, le, hw, &ds2);
             for(uint8_t c : osc_channels_)
-                grads[0](i, c) = jac.Cdm[c] * ds2 * k * jac.ddm;
+                out[0](i, c) = jac.Cdm[c] * ds2 * k * jac.ddm;
             for(const SineGradEntry &e : recipe_.grad_entries)
-                grads[e.param](i, e.channel) = jac.pre[e.param][e.channel] * s2 * jac.post[e.param][e.channel];
-            continue;
+                out[e.param](i, e.channel) = jac.pre[e.param][e.channel] * s2 * jac.post[e.param][e.channel];
+            return;
         }
         const float x = freq * le;
         const float sinterm = std::sin(x);
@@ -182,17 +213,32 @@ std::vector<Eigen::MatrixXf> PROsineModel::get_probs_grad(const Eigen::VectorXf 
         if(hoisted) {
             const float dsin2_ddm = std::sin(2.0f*x) * k * le * jac.ddm;
             for(uint8_t c : osc_channels_)
-                grads[0](i, c) = jac.Cdm[c] * dsin2_ddm;
+                out[0](i, c) = jac.Cdm[c] * dsin2_ddm;
         } else {
             for(uint8_t c : osc_channels_)
-                grads[0](i, c) = jac.Cdm[c] * std::sin(2.0f*x) * 1.266932679f * le * jac.ddm;
+                out[0](i, c) = jac.Cdm[c] * std::sin(2.0f*x) * 1.266932679f * le * jac.ddm;
         }
 
         // Mixing columns: only the listed structurally non-zero entries are written,
         // so the untouched entries stay exactly Zero as in the legacy code.
         for(const SineGradEntry &e : recipe_.grad_entries)
-            grads[e.param](i, e.channel) = jac.pre[e.param][e.channel] * s2 * jac.post[e.param][e.channel];
+            out[e.param](i, e.channel) = jac.pre[e.param][e.channel] * s2 * jac.post[e.param][e.channel];
+    };
+
+    std::vector<Eigen::MatrixXf> grads(nparams, Eigen::MatrixXf::Zero(le_arr.size(), J_));
+    const bool binned_grid = &var_arrs == &phys_grid;
+    if(binned_grid && uniq_of_.size() == le_arr.size()) {
+        std::vector<Eigen::MatrixXf> u(nparams, Eigen::MatrixXf::Zero(uniq_le_.size(), J_));
+        for(size_t q = 0; q < uniq_le_.size(); ++q)
+            fill_row(u, (Eigen::Index)q, uniq_le_[q], uniq_hw_[q]);
+        for(size_t p = 0; p < nparams; ++p)
+            for(size_t c = 0; c < J_; ++c)
+                for(size_t i = 0; i < le_arr.size(); ++i)
+                    grads[p](i, c) = u[p](uniq_of_[i], c);
+        return grads;
     }
+    for(size_t i = 0; i < le_arr.size(); ++i)
+        fill_row(grads, (Eigen::Index)i, le_arr[i], binned_grid ? phys_axes_hw[0][i] : 0.0f);
     return grads;
 }
 

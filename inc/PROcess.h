@@ -73,12 +73,24 @@ namespace PROfit{
         /// (constant per (binning, var_index)); keyed by binning index.
         std::map<size_t, Eigen::VectorXf> unweighted_sums;
 
+        /// FillSpectraGradient's physics half at grad_phys, before the spline weights:
+        /// grad_result = H * probs and grad_dresult[p] = H * d(probs)/d(phys_p). A slot of its own,
+        /// keyed on phys, model and var_index, so a fit or scan that leaves the physics unchanged
+        /// (pinned physics, nuisance-only steps) skips get_probs, get_probs_grad and the GEMVs.
+        Eigen::VectorXf grad_phys;
+        Eigen::VectorXf grad_result;
+        std::vector<Eigen::VectorXf> grad_dresult;
+        int grad_var_index = -1;
+        const PROmodel *grad_model_ptr = nullptr;
+
         /// Mark cache contents stale; next call recomputes both halves.
         void invalidate() {
             last_var_index = -1;
             last_syst_ptr = nullptr;
             last_model_ptr = nullptr;
             unweighted_sums.clear();
+            grad_var_index = -1;
+            grad_model_ptr = nullptr;
         }
     };
 

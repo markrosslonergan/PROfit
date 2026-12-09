@@ -281,25 +281,34 @@ namespace PROfit {
             systw.array() *= factors.col(i).array();
         }
 
-        // ---- Physics result (H * probs) and per-parameter probability derivatives ----
-        Eigen::VectorXf result;
-        std::vector<Eigen::MatrixXf> pgrads;
-        if(inmodel.is_trivial) {
-            result = inmodel.H_combined[var_index].col(0);
-        } else {
-            auto probs = inmodel.get_probs(phys, inmodel.phys_grid);
-            Eigen::Map<const Eigen::VectorXf> probs_flat(probs.data(), probs.size());
-            result = CSRDoubleProduct::multiply(inmodel.H_combined[var_index], probs_flat);
-            pgrads = inmodel.get_probs_grad(phys, inmodel.phys_grid);
+        // ---- Physics result (H * probs) and H * d(probs)/d(phys), reused while phys is unchanged ----
+        const bool phys_hit = cache.grad_model_ptr == &inmodel && cache.grad_var_index == (int)var_index
+                              && cache.grad_phys.size() == phys.size() && cache.grad_phys == phys;
+        if(!phys_hit) {
+            cache.grad_dresult.clear();
+            if(inmodel.is_trivial) {
+                cache.grad_result = inmodel.H_combined[var_index].col(0);
+            } else {
+                auto probs = inmodel.get_probs(phys, inmodel.phys_grid);
+                Eigen::Map<const Eigen::VectorXf> probs_flat(probs.data(), probs.size());
+                cache.grad_result = CSRDoubleProduct::multiply(inmodel.H_combined[var_index], probs_flat);
+                const std::vector<Eigen::MatrixXf> pgrads = inmodel.get_probs_grad(phys, inmodel.phys_grid);
+                for(size_t p = 0; p < nphys; ++p) {
+                    Eigen::Map<const Eigen::VectorXf> dprobs_flat(pgrads[p].data(), pgrads[p].size());
+                    cache.grad_dresult.push_back(CSRDoubleProduct::multiply(inmodel.H_combined[var_index], dprobs_flat));
+                }
+            }
+            cache.grad_phys = phys;
+            cache.grad_model_ptr = &inmodel;
+            cache.grad_var_index = (int)var_index;
         }
+        const Eigen::VectorXf &result = cache.grad_result;
 
         // ---- Assemble d(spec)/d(param) columns; spec = systw .* result ----
         Eigen::MatrixXf G = Eigen::MatrixXf::Zero(nbins_var, nphys + nsplines);
         if(!inmodel.is_trivial) {
-            for(size_t p = 0; p < nphys; ++p) {
-                Eigen::Map<const Eigen::VectorXf> dprobs_flat(pgrads[p].data(), pgrads[p].size());
-                G.col(p) = systw.cwiseProduct(CSRDoubleProduct::multiply(inmodel.H_combined[var_index], dprobs_flat));
-            }
+            for(size_t p = 0; p < nphys; ++p)
+                G.col(p) = systw.cwiseProduct(cache.grad_dresult[p]);
         }
         constexpr float kTiny = 1e-30f;
         for(size_t i = 0; i < nsplines; ++i) {

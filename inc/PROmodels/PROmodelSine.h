@@ -232,6 +232,13 @@ private:
      * @param ds2_dfreq If non-null, out: the derivative with respect to freq.
      */
     static float cell_sin2(float freq, float le, float hw, float *ds2_dfreq);
+
+    /// The binned grid repeats every truth-bin midpoint once per subchannel block. uniq_le_ and
+    /// uniq_hw_ hold its distinct (L/E, half-width) points and uniq_of_[i] grid point i's entry,
+    /// so get_probs and get_probs_grad evaluate each distinct point once and copy it to the rest.
+    std::vector<float> uniq_le_, uniq_hw_;
+    std::vector<uint32_t> uniq_of_;
+    void build_unique_grid();
 };
 
 }
