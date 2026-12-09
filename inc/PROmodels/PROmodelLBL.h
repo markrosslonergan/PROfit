@@ -98,6 +98,12 @@ public:
         return lbl_ordering_octant_variants(phys, 0, 1, 4);
     }
 
+    /** @brief dmsq_21 and dmsq_31 with an L/E input (see PROmodel::midpoint_le_dmsq_params). */
+    std::vector<size_t> midpoint_le_dmsq_params() const override {
+        if(input_mode != InputMode::RatioLE) return {};
+        return {param_name_to_index.at("dmsq_21"), param_name_to_index.at("dmsq_31")};
+    }
+
     bool matter;              ///< Matter (NuFast Probability_Matter_LBL) vs vacuum regime.
     InputMode input_mode;     ///< Kinematic input layout.
     double baseline_km;       ///< Fixed baseline [km] (EOnly mode; unset otherwise).

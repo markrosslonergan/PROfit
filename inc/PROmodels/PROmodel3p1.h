@@ -52,6 +52,9 @@ public:
 
     /** @brief Closed-form derivatives above, so the analytic gradient is exact here (see PROmodel::has_analytic_gradient). */
     bool has_analytic_gradient() const override { return true; }
+
+    /** @brief dmsq (see PROmodel::midpoint_le_dmsq_params). */
+    std::vector<size_t> midpoint_le_dmsq_params() const override { return {param_name_to_index.at("dmsq")}; }
 };
 
 }

@@ -288,6 +288,17 @@ public:
     virtual bool wants_preconditioning() const { return false; }
 
     /**
+     * @brief The physics parameters that are a mass splitting Δm² [eV²] oscillating as
+     * sin²(1.267 Δm² L/E) on this model's kinematic L/E axis (ivars[0], km/GeV), where the
+     * binned prediction samples each truth bin at its midpoint.
+     * @details Midpoints spaced Δ apart alias at Δm² = π/(1.267 Δ): there every bin centre sits
+     * at the same phase and the binned prediction is wrong by up to 100%. Read only by
+     * le_sampling_check (bin/PROfit_setup.cxx), which warns when the fit can reach that range.
+     * Default: none (no L/E axis, or the model averages over each bin).
+     */
+    virtual std::vector<size_t> midpoint_le_dmsq_params() const { return {}; }
+
+    /**
      * @brief Physics points this model treats as discrete degeneracies of @p phys.
      * @details Used only by PROfitter's opt-in ordering × octant seeding (fit option
      * `ordering_octant_seeds`): every start point of a fit is also refined from these.

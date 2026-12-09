@@ -69,7 +69,7 @@ the tag leaves the wrong channels oscillating.
   subchannels) and `SBL_3+1+decay_vis2` (`3+1_decay_vis_model2`, `g_e`); both need
   separate `L` and `E` parameters. They need a uniform truth grid: events outside the
   kinematic binning are dropped (warned). Their flux splines must be binned in true E.
-  No closed-form gradient: presets fall back to `good`/`fast`.
+  No closed-form gradient: presets fall back to `good` (global and scan).
 - `SBL_3+2_Usq` (`3+2`): `dmsq41`, `dmsq51` (log10, [1e-2, 1e2] eV², defaults 0.1 and
   1), `Ue4sq`, `Um4sq`, `Ue5sq`, `Um5sq` (log10, [1e-5, ~0.977], default 1e-4), `phi54`
   (linear [0, 2π]); rules 0–3 and 4 = ν̄μ→ν̄e (give the antineutrino fullosc branch
@@ -98,7 +98,7 @@ precision]. Constant density only (no PREM). The matter solver is singular in a 
 band near Δm²₃₁ = 0 / Δm²ee = 0, rejected by a model constraint. Pre-v3.0.4 LBL configs
 (one `L/E` parameter read as E at 1300 km) must migrate.
 
-Caveats: no closed-form gradient → presets fall back to `good`/`fast`, and the FD step
+Caveats: no closed-form gradient → presets fall back to `good` (global and scan), and the FD step
 (h = 1e-3 raw) is badly scaled for Δm² in eV² — Δm² gradients and preconditioner scales
 are unreliable; LBL fits with `-p fast` can land in the wrong mass ordering; truth bins
 are sampled at midpoints (badly biased on coarse low-E bins at 1300 km — refine the truth

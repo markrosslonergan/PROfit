@@ -210,6 +210,12 @@ public:
     /** @brief Closed-form derivatives above, so the analytic gradient is exact here (see PROmodel::has_analytic_gradient). */
     bool has_analytic_gradient() const override { return true; }
 
+    /** @brief dmsq (see PROmodel::midpoint_le_dmsq_params). */
+    std::vector<size_t> midpoint_le_dmsq_params() const override {
+        auto it = param_name_to_index.find("dmsq");
+        return it == param_name_to_index.end() ? std::vector<size_t>{} : std::vector<size_t>{it->second};
+    }
+
 private:
     const SineModelRecipe &recipe_;
     size_t J_ = 0;                                        ///< Number of probability columns.

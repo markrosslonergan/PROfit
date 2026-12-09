@@ -86,7 +86,7 @@ PROfit -x cfg.xml -t TAG [GLOBAL OPTIONS] SUBCOMMAND [SUBCOMMAND OPTIONS]
 | `--lndet` | add ln det M − ln det M(ref) (studies only) |
 | `--cov-reference NAME VAL …` | reference point: physics physical units, splines σ |
 | `--cov-reference-file TAG_OUT_global_fit.txt` | reference from an earlier fit (fit-space values as written); `--cov-reference` pairs override |
-| `-p,--preset GLOBAL [SCAN]` | presets; one value sets both. Defaults `grad-good grad-fast` (fall back to `good fast` with `--event-by-event` or a model without a closed-form gradient: `LBL_3nu-*`, `SBL_3+1+decay_vis1/vis2`) |
+| `-p,--preset GLOBAL [SCAN]` | presets; one value sets both. Defaults `grad-good grad-good` (fall back to `good good` with `--event-by-event` or a model without a closed-form gradient: `LBL_3nu-*`, `SBL_3+1+decay_vis1/vis2`) |
 | `--fit-options KEY VAL …` | global-fit knobs (section 6) |
 | `--scan-fit-options KEY VAL …` | scan-fit knobs (profile/surface/FC fits) |
 | `--fit-help` | annotated list of all fit knobs (needs any `-x`) |
@@ -126,7 +126,7 @@ systematic without an explicit `binning=`.
 | `--with-covar` | collapsed covariance/correlation PDFs + ROOT `Covariance/` (off by default since v3.0; slow) |
 | `--with-subcovar` | also uncollapsed per-subchannel matrices (very large) |
 | `--no-frac-syst` | skip fractional-systematics PDFs; with no `--with-covar` also skips the slow spline→cov conversion |
-| `--band-throws N` [2500] | pre-fit band throws |
+| `--band-throws N` [1250] | pre-fit band throws (`global`/`profile` always use 2500) |
 | `--bkg-subtract PATTERN` | publication convention: subtract matched bkg CV from data and MC; band = signal-only systs; bkg uncertainty moves onto data errors |
 
 ### `global`
@@ -155,7 +155,7 @@ Runs the global fit first, then scans every parameter (physics and each spline).
 | `--surface-amr` | adaptive mesh refinement instead of dense grid |
 | `--amr-initial N` [10], `--amr-levels L` [3] | coarse grid; effective resolution N·2^L along contours |
 | `--amr-delta D` [0.5] | refine cells within D of a level |
-| `--amr-levels-chi2 V…` [5.99] | target Δχ² levels, e.g. `2.30 4.61 5.99 11.83` |
+| `--amr-levels-chi2 V…` [4.61, 90% CL at 2 dof] | target Δχ² levels, e.g. `2.30 4.61 5.99 11.83` |
 | `--curve-mode y0 x0 y1 x1` | PROcurve: straight path in fit space (log10 where the parameter is log10) from (x0,y0) to (x1,y1) — note **y first**; pulls along it; `-g` = points |
 | `--brazil-band` (+ `--n-brazil-throws N` [1000], `--stat-throws`, `--single-throw`, `--only-throw`, `--from-many FILES…`) | Wilks sensitivity throws on the dense `-g` grid (even with `--surface-amr`); output for external band making. `--from-many` reads only `brazil_throw_surf_0` of each file, so split jobs use `--single-throw --only-throw` with their own `--seed`/`-o` |
 

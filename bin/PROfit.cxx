@@ -192,6 +192,7 @@ int main(int argc, char* argv[])
     // Before set_global_bounds: the reference check reads the model's XML ranges, not --fix pins.
     set_covariance_options(config, options, *model, variable_systs[config.i_prime]);
     set_global_bounds(global_lb, global_ub, global_fixed, config, options, *model, variable_systs[config.i_prime], CVParams);
+    le_sampling_check(config, *model);
     prior_sampler_check(config, variable_systs);
 
     //Metric Time

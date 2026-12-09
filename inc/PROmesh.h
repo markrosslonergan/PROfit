@@ -91,7 +91,7 @@ namespace PROmesh {
         int   max_levels     = 3;         ///< Number of refinement levels above the initial grid.
         float delta_widen    = 0.5f;      ///< Straddle-band widening (χ² units) to absorb noise/interp error.
         bool  balance_2to1   = true;      ///< Enforce 2:1 neighbour balance before subdividing.
-        std::vector<float> contour_levels = {5.99f}; ///< Δχ² target levels (default 95% CL at 2 dof). Multi-target supported in one pass.
+        std::vector<float> contour_levels = {4.61f}; ///< Δχ² target levels (default 90% CL at 2 dof). Multi-target supported in one pass.
         int   nthreads       = 1;         ///< Worker thread count.
         bool  produce_dense  = true;      ///< If true, fill `reconstructed_dense` via bilinear interpolation for plot-compat.
         int   dense_nx       = 60;        ///< Dense reconstruction columns (x).

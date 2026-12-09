@@ -165,14 +165,14 @@ struct PROpt {
     int global_seed = -1;
     std::string log_file = "";
     std::string required_version = "";
-    std::vector<std::string> fit_preset = {"grad-good","grad-fast"};
+    std::vector<std::string> fit_preset = {"grad-good","grad-good"};
     bool preset_user_set = false; ///< True if -p/--preset was given on the command line (see resolve_fit_presets).
     inline static const std::unordered_set<std::string> allowed_preset = {"good","fast","overkill","sensitivity","grad-fast","grad-good","grad-deep","grad-overkill"};
     bool with_splines = false, binwidth_scale = false, area_normalized = false, data_mc_ratio = false;
     bool legend_counts = false;
     bool with_covar = false, no_frac_syst = false;
     bool with_subcovar = false;
-    int band_throws = 2500;
+    int band_throws = 1250;
     size_t syst_throws = 500;
     std::map<std::string, float> fake_data_osc_params;
     std::map<std::string, float> inject_data_osc_params; ///< --inject-data: reweight real data (needs a data <model>).
@@ -300,6 +300,9 @@ void prior_correlation_check(const PROconfig &config, const PROsyst &systs, cons
 void prior_sampler_check(const PROconfig &config, const std::vector<PROsyst> &variable_systs);
 /// Warn about norm systematics binned in another variable than the one being fitted.
 void norm_binning_check(const PROconfig &config, const PROsyst &systs);
+/// Warn when midpoint-sampled true L/E bins are too wide for the largest dm^2 the fit can reach
+/// (PROmodel::midpoint_le_dmsq_params). Call after set_global_bounds, which pins --fix'd physics.
+void le_sampling_check(const PROconfig &config, const PROmodel &model);
 // Statistical overlap (PROoverlap.h): metric and data/MC/toy consistency, fatal on misuse.
 void stat_overlap_check(const PROpt &options, const PROpeller &prop, const PROmodel &model, const PROdata &data, bool use_real_data);
 // Re-lay the spline part of a [physics, splines] vector from old_names' order onto new_names'

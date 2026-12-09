@@ -214,8 +214,13 @@ namespace PROfit{
             int GetNUniverse() const {return n_univ;}
 
         /* Return string of systematic name */
-        inline 
+        inline
             const std::string& GetSysName() const {return systname;}
+
+        /** @brief False for the modes PROcess_CAFAna never fills from events (flat, external covariances). */
+        bool HasEventSpectra() const {
+            return mode != "flat" && mode != "external_covariance" && mode != "external_covariance_to_spline";
+        }
 
         /* Check if weight formula is set for this ysstematic */
         inline 
@@ -329,6 +334,8 @@ namespace PROfit{
         bool needs_weights = false;                              ///< reads its universe weights from the file
         std::vector<eweight_type>* const* weights = nullptr;    ///< this file's bound weight vector; nullptr if absent
         std::vector<SystStruct*> per_var;                        ///< the systematic's struct for each variable
+        std::vector<size_t> fill_vars;                           ///< the variables whose struct is filled (StartFill() was called)
+        std::vector<SystStruct*> fill;                           ///< per_var[fill_vars[k]], in the same order
         std::vector<size_t> slot;                                ///< universe -> its position in the sorted knob values
         std::vector<std::vector<char>> norm_bin;                 ///< Norm: per variable, 1 for bins in that struct's norm_bins
         const std::vector<double> *explicit_weights = nullptr;

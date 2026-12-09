@@ -243,6 +243,13 @@ namespace PROfit {
                 log<LOG_ERROR>(L"Terminating.");
                 exit(EXIT_FAILURE);
             }
+            // process leaves a carried-only variable's copies empty (PROcess_CAFAna).
+            if(syst.HasEventSpectra() && !syst.p_cv) {
+                log<LOG_ERROR>(L"%1% || ERROR: systematic '%2%' has no spectra in variable %3%: that variable was carried-only (not fitted, plotted or a systematic binning) when the _syst.bin cache was written. Run the process subcommand to rebuild it.")
+                    % __func__ % syst.systname.c_str() % other_index;
+                log<LOG_ERROR>(L"Terminating.");
+                exit(EXIT_FAILURE);
+            }
         }
         shape_only = shapeonly;
         std::vector<const SystStruct*> cross_systs;  // need every member spline built first: second pass below

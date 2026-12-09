@@ -32,7 +32,10 @@ Useful contacts and links:
 > back-ported to the v1.1 line — use v2.1.1+ for anything new.
 > Since 2026-12-08 the default χ² metric is **`CNP`** (it was `neyman`).
 > Numbers and figures in this tutorial from runs without `-c` were made with
-> `neyman`; add `-c neyman` to reproduce them.
+> `neyman`; add `-c neyman` to reproduce them. Three more defaults changed that
+> day: scans use the `grad-good` preset like the global fit (was `grad-fast`),
+> `plot` builds its pre-fit band from 1250 throws (was 2500), and
+> `surface --surface-amr` targets Δχ² = 4.61, 90% CL at 2 dof (was 5.99, 95%).
 
 ### Getting set up
 
@@ -997,7 +1000,7 @@ Options:
   --with-subcovar             As --with-covar, plus the uncollapsed (per-subchannel)
                               matrices. Slow, and the PDF gets very large.
   --no-frac-syst              Skip the fractional-systematics breakdown PDFs.
-  --band-throws INT [2500]    Number of throws used to build the error band.
+  --band-throws INT [1250]    Number of throws used to build the error band.
   --bkg-subtract TEXT         Pattern (unanchored regex; plain substrings work);
                               that background's CV is subtracted from data and CV
                               at plot time (publication convention).
@@ -1263,7 +1266,7 @@ Presets come in two families:
 
 * **`grad-fast` / `grad-good` / `grad-deep` / `grad-overkill`** — the
   analytic-gradient-era presets and the **current defaults**
-  (`grad-good` for the global fit, `grad-fast` for scans): physics-only
+  (`grad-good` for both the global fit and scans): physics-only
   Latin hypercube, no effective PSO, escalating numbers of L-BFGS-B
   multistarts (roughly 8 / 16 / 50 / 100; the deeper two also warm-start
   the nuisances at each multistart via `localfit_warm_nuisance`).
@@ -1704,7 +1707,7 @@ Selected options (run `PROfit ... surface --help` for all):
   --amr-initial INT [10]  AMR coarsest grid (NxN)
   --amr-levels INT [3]    Refinement depth (resolution ≈ initial * 2^levels)
   --amr-delta FLOAT [0.5] Straddle-band widening in chi^2 units
-  --amr-levels-chi2 ...   Target Delta-chi^2 contours (default 5.99)
+  --amr-levels-chi2 ...   Target Delta-chi^2 contours (default 4.61, 90% CL at 2 dof)
 ```
 
 **For the `SBL_2flav_nueapp` model, set the axes explicitly** — the built-in default
@@ -2798,7 +2801,7 @@ in `SBL_3+1_Usq`. Visible-decay variants exist as `SBL_3+1+decay_vis1`
 subchannels)* and `SBL_3+1+decay_vis2` *(legacy: `3+1_decay_vis_model2`;
 coupling `g_e`)*. Both visible-decay models need separate `L` and `E`
 parameters and have no closed-form gradient, so the default `grad-*` fit
-presets fall back to `good`/`fast` with a warning.
+presets fall back to `good` (global fit and scans) with a warning.
 
 | # | name | meaning | fit space | bounds | default |
 |---|---|---|---|---|---|
@@ -3222,8 +3225,8 @@ band, references the best-fit spectrum rather than the CV.)*
 The idea is the simplest thing you could do: **throw every systematic from
 its prior many times, rebuild the spectrum each time, and look at the spread
 of spectra you get.** No data is involved anywhere. Concretely, for each of
-`N = 2500` throws `i` (configurable with `plot --band-throws N`; `global` and
-`profile` always use 2500):
+`N` throws `i` (`plot` uses 1250 by default, set with `--band-throws N`; `global`
+and `profile` always use 2500):
 
 1. **Throw every spline from its prior**: `s_j⁽ⁱ⁾ ~ N(c_j, σ_j)` truncated to
    the spline's fit range (`restrict=` or its knob range), exactly as the
@@ -3247,7 +3250,7 @@ The band in each bin `b` is then read off the ensemble:
 e⁺_b = q84_b − P_b(θ_CV)        e⁻_b = P_b(θ_CV) − q16_b
 ```
 
-with `q16/q84` the percentiles of the 2500 values of `S_b⁽ⁱ⁾`, quoted about
+with `q16/q84` the percentiles of the `N` values of `S_b⁽ⁱ⁾`, quoted about
 the **CV prediction** — which is the ensemble center to first order (spline
 nonlinearity can shift the throw mean slightly off the CV; it is the same
 effect that makes e⁺ ≠ e⁻). The stored covariance is

@@ -545,9 +545,9 @@ void resolve_fit_presets(PROpt &options, const PROconfig &config, const PROmodel
     for(size_t i = 1; i < reasons.size(); ++i) why += " + " + reasons[i];
 
     if(!options.preset_user_set) {
-        options.fit_preset = {"good", "fast"};
+        options.fit_preset = {"good", "good"};
         log<LOG_WARNING>(L"%1% || %2%: no analytic gradient available, so the grad-* preset defaults do not apply. "
-                L"Defaulting to preset `good` (global) `fast` (scan) instead. Pass -p explicitly to override.")
+                L"Defaulting to preset `good` (global and scan) instead. Pass -p explicitly to override.")
             % __func__ % why.c_str();
     } else {
         for(const auto &fit_pre: options.fit_preset) {
@@ -728,6 +728,52 @@ void norm_binning_check(const PROconfig &config, const PROsyst &systs) {
     if(names.empty()) return;
     log<LOG_WARNING>(L"%1% || Norm systematic(s) not binned in the fit variable (variable %2%): %3%. Events outside the fit variable's range dilute such a norm, so it acts weaker than declared. Bin every norm in the variable being fitted (binning=\"reco\" at process time, or re-run process after changing the fit variable).")
         % __func__ % config.i_prime % names.c_str();
+}
+
+void le_sampling_check(const PROconfig &config, const PROmodel &model) {
+    const std::vector<size_t> dmsq = model.midpoint_le_dmsq_params();
+    if(dmsq.empty() || model.ivars.empty()) return;
+    const size_t iv = (size_t)model.ivars[0];
+
+    // Largest |dm^2| the fit can reach; --fix has already pinned the model's bounds.
+    double dm2_max = 0;
+    size_t dm2_param = dmsq.front();
+    for(size_t p : dmsq) {
+        const double reach = model.is_log10[p] ? std::pow(10.0, (double)model.ub(p))
+                                               : std::max(std::fabs((double)model.lb(p)), std::fabs((double)model.ub(p)));
+        if(reach > dm2_max) { dm2_max = reach; dm2_param = p; }
+    }
+    // The widest truth bin decides: its phase step is the largest.
+    double width = 0, lo = 0, hi = 0;
+    size_t chan = 0;
+    for(size_t ic = 0; ic < config.m_num_channels; ++ic) {
+        const PROconfig::Binning &b = config.m_channel_variable_bins[ic][iv];
+        for(float w : b.Widths())
+            if(w > width) { width = w; chan = ic; lo = b.Edges().front(); hi = b.Edges().back(); }
+    }
+    if(!(width > 0) || !(dm2_max > 0)) return;
+
+    const double k = 1.266932679;                    // phase = k dm^2[eV^2] L/E[km/GeV]
+    const double alias = M_PI / (k * width);         // every bin centre at the same phase
+    const double reliable = alias / 2;               // phase step pi/2 per bin (Nyquist)
+    const double max_width = M_PI / (2 * k * dm2_max);
+    const long min_bins = (long)std::ceil((hi - lo) / max_width);
+    auto num = [](double x) { std::ostringstream s; s << std::setprecision(3) << x; return s.str(); };
+    const std::string &label = config.m_channel_variable_xaxis_labels[chan][iv];
+    const std::string &pname = model.param_names[dm2_param];
+
+    // 10% tolerance, so the documented Fast width (0.0125 for scans to 100 eV^2) passes.
+    if(dm2_max <= 1.1 * reliable) {
+        log<LOG_INFO>(L"%1% || True L/E binning (variable %2%, widest bin %3% km/GeV): binned predictions are reliable up to dm^2 = %4% eV^2 and alias at %5% eV^2; this fit reaches dm^2 = %6% eV^2 (%7%).")
+            % __func__ % iv % num(width).c_str() % num(reliable).c_str() % num(alias).c_str() % num(dm2_max).c_str() % pname.c_str();
+        return;
+    }
+    log<LOG_WARNING>(L"%1% || TRUE L/E BINNING TOO COARSE for the dm^2 range of this fit. Variable %2% (%3%, channel %4%) has bins %5% km/GeV wide, and binned predictions evaluate the oscillation at the midpoint of each bin.")
+        % __func__ % iv % label.c_str() % config.m_channel_names[chan].c_str() % num(width).c_str();
+    log<LOG_WARNING>(L"%1% || Those midpoints alias at dm^2 = %2% eV^2: every bin then sits at the same oscillation phase and the prediction is wrong by up to 100%%. Already above about %3% eV^2 (half of that) reco bins with a narrow L/E spread, e.g. high energies at a near detector, can be off by tens of percent.")
+        % __func__ % num(alias).c_str() % num(reliable).c_str();
+    log<LOG_WARNING>(L"%1% || This fit reaches dm^2 = %2% eV^2 (the upper bound of %3%). To fix: make the true L/E bins at most %4% km/GeV wide (at least %5% bins over %6% to %7% km/GeV), or keep %3% below %8% eV^2. See the best-practices guide, section 'The bin width'.")
+        % __func__ % num(dm2_max).c_str() % pname.c_str() % num(max_width).c_str() % min_bins % num(lo).c_str() % num(hi).c_str() % num(reliable).c_str();
 }
 
 void stat_overlap_check(const PROpt &options, const PROpeller &prop, const PROmodel &model, const PROdata &data, bool use_real_data) {

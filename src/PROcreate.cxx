@@ -924,10 +924,17 @@ namespace PROfit {
 
 
         //create 2D multi-universe spec.
+        // A carried-only variable (e.g. the model's true L/E) never gets a PROsyst, so its copies
+        // stay empty: their universes would be most of the storage and none of the use.
+        std::vector<size_t> carried_only;
         for(size_t i = 0; i < syst_vector.size(); ++i){
+            if(!inconfig.IsFilledVariable(i)) {
+                carried_only.push_back(i);
+                continue;
+            }
             auto &sv = syst_vector[i];
             for(auto &s: sv) {
-                if(s.mode=="flat" || s.mode=="external_covariance" || s.mode=="external_covariance_to_spline")
+                if(!s.HasEventSpectra())
                     continue;
                 //Get these binnings right
                 s.CreateSpecs( (s.mode == "covariance" ) ? inconfig.m_num_variable_bins_total[i] : inconfig.m_num_variable_bins_total[s.binning]);
@@ -935,6 +942,9 @@ namespace PROfit {
                 s.StartFill();
             }
         }
+        if(!carried_only.empty() && !syst_vector.empty() && !syst_vector.front().empty())
+            log<LOG_INFO>(L"%1% || Systematic spectra are not built for carried-only variable(s) %2% (not fitted, plotted or a systematic binning).")
+                % __func__ % carried_only;
 
 
         for(size_t i = 0; i < inconfig.m_num_variables; ++i) {
@@ -1657,6 +1667,11 @@ namespace PROfit {
         for(size_t i = 0; i < plan.size(); ++i){
             SystFillPlan &p = plan[i];
             for(auto &sv : syst_vector) p.per_var.push_back(&sv[i]);
+            for(size_t io = 0; io < p.per_var.size(); ++io)
+                if(p.per_var[io]->fill_sums) {
+                    p.fill_vars.push_back(io);
+                    p.fill.push_back(p.per_var[io]);
+                }
             const SystStruct &s0 = *p.per_var.front();
             const std::string &m = s0.mode;
             if(m == "spline" || m == "spline_to_covariance" || m == "spline_cross_quad") p.mode = Mode::Spline;
@@ -1750,8 +1765,9 @@ namespace PROfit {
 
         for(int i = 0; i != total_num_sys; ++i){
             const SystFillPlan &p = plan[i];
-            const std::vector<SystStruct*> &var_syst_objs = p.per_var;
-            SystStruct *front = var_syst_objs.front();
+            // Only the filled variables' structs; metadata (mode, universes, binning) from variable 0's.
+            const std::vector<SystStruct*> &var_syst_objs = p.fill;
+            const SystStruct *front = p.per_var.front();
 
             float additional_weight = syst_additional_weight.at(i); // extra per-systematic weights, unrelated to the per-event additional_weight set in the xml file
             // apply_to_subchannel: 0 means this systematic does not vary this branch's
@@ -1788,11 +1804,12 @@ namespace PROfit {
                 // subchannel's bins, so PROsyst and everything downstream see "no
                 // systematic here" without any special casing.
                 if(p.mode == Mode::Covariance){
-                    for(size_t io = 0; io < inconfig.m_num_variables; ++io) {
-                        if(var_bin_indices[io] >= 0){
-                            var_syst_objs[io]->FillCV(var_bin_indices[io], mc_weight);
+                    for(size_t k = 0; k < p.fill_vars.size(); ++k) {
+                        const int b = var_bin_indices[p.fill_vars[k]];
+                        if(b >= 0){
+                            var_syst_objs[k]->FillCV(b, mc_weight);
                             for(int iuni = 0; iuni < front->GetNUniverse(); ++iuni)
-                                var_syst_objs[io]->FillUniverse(iuni, var_bin_indices[io], mc_weight);
+                                var_syst_objs[k]->FillUniverse(iuni, b, mc_weight);
                         }
                     }
                 } else if(p.mode != Mode::None){
@@ -1846,11 +1863,9 @@ namespace PROfit {
 
             }else if(p.mode == Mode::Covariance){
 
-                for(size_t io = 0; io < inconfig.m_num_variables; ++io) {
-                    if(var_bin_indices[io] >= 0){
-
-                        var_syst_objs[io]->FillCV(var_bin_indices[io], mc_weight);
-                    }
+                for(size_t k = 0; k < p.fill_vars.size(); ++k) {
+                    const int b = var_bin_indices[p.fill_vars[k]];
+                    if(b >= 0) var_syst_objs[k]->FillCV(b, mc_weight);
                 }
                 for(int iuni = 0; iuni < front->GetNUniverse(); ++iuni){
                     float raw_weight = static_cast<float>((*weights)[iuni]);
@@ -1874,10 +1889,9 @@ namespace PROfit {
                             % __func__ % sys_wei % front->GetSysName().c_str();
                         sys_wei = 1;
                     }
-                    for(size_t io = 0; io < inconfig.m_num_variables; ++io) {
-                        if(var_bin_indices[io] >= 0){
-                            var_syst_objs[io]->FillUniverse(iuni, var_bin_indices[io], mc_weight * sys_wei);
-                        }
+                    for(size_t k = 0; k < p.fill_vars.size(); ++k) {
+                        const int b = var_bin_indices[p.fill_vars[k]];
+                        if(b >= 0) var_syst_objs[k]->FillUniverse(iuni, b, mc_weight * sys_wei);
                     }
                 }
             }else if(p.mode == Mode::CovToSpline){
@@ -1913,8 +1927,9 @@ namespace PROfit {
                     so->FillCV(spline_bin, mc_weight);
 
                 for(int is = 0; is < front->GetNUniverse(); ++is){
-                    size_t ivar=0;
-                    for(auto so: var_syst_objs){
+                    for(size_t k = 0; k < p.fill_vars.size(); ++k){
+                        SystStruct *so = var_syst_objs[k];
+                        const size_t ivar = p.fill_vars[k];
                         // Each variable's SystStruct carries norm_bins in ITS OWN bin
                         // space, so the event's bin must be tested per variable.
                         float norm_shift_percentage = 0.0;
@@ -1923,7 +1938,6 @@ namespace PROfit {
                             norm_shift_percentage =  so->norm_value;
                        }
                        so->FillUniverse(is, spline_bin, mc_weight * additional_weight * (1+so->knobval[is]*norm_shift_percentage) );
-                       ivar++;
                     }
                 }
                 continue;

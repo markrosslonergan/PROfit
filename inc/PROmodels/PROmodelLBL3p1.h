@@ -87,6 +87,12 @@ public:
 
     std::vector<Eigen::VectorXf> degenerate_variants(const Eigen::VectorXf &phys) const override;
 
+    /** @brief The three mass splittings with an L/E input and bin_average="0" (see PROmodel::midpoint_le_dmsq_params). */
+    std::vector<size_t> midpoint_le_dmsq_params() const override {
+        if(input_mode != LBLInputMode::RatioLE || bin_average) return {};
+        return {param_name_to_index.at("dmsq_41"), param_name_to_index.at("dmsq_21"), param_name_to_index.at("dmsq_31")};
+    }
+
     LBLInputMode input_mode;  ///< Kinematic input layout.
     double baseline_km;       ///< Fixed baseline [km] (EOnly mode; 0 otherwise).
     bool bin_average;         ///< Low-pass filter the binned grid (see the class doc).

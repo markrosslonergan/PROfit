@@ -144,11 +144,11 @@ Full recipes with every flag: `references/workflows.md`. CLI reference:
 | Metric `-c` | `neyman` | `CNP` (default), checked with `fc` at a few points |
 | Covariance mode | see below | see below |
 | Gradient | `analytic` (default) | same |
-| Presets `-p GLOBAL SCAN` | `grad-good grad-fast` (default) | `grad-deep grad-good`; confirm vs `grad-overkill` |
+| Presets `-p GLOBAL SCAN` | `grad-good grad-good` (default) | `grad-deep grad-deep`; confirm vs `grad-overkill` |
 | 2D contours | Wilks (2 dof) with `surface --surface-amr` | Feldman-Cousins (`fc-adaptive`) |
 | AMR | `--amr-initial 10 --amr-levels 2–3` | `--amr-initial 14 --amr-levels 4` |
 | FC toys per point | ~100/(1−CL) (1000 at 90%) | 300–500/(1−CL) |
-| Pre-fit band throws | `plot --band-throws 1250` | 2500 (default), check vs 10000 |
+| Pre-fit band throws | `plot --band-throws 1250` (default) | 2500, check vs 10000 |
 | Reproducibility | `--seed N` | `--seed N --required-version vX.Y.Z` in every script |
 
 **Covariance mode.** The default `--variable-cov` rebuilds M from the prediction at
