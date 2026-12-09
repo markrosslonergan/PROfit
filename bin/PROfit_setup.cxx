@@ -762,7 +762,7 @@ void le_sampling_check(const PROconfig &config, const PROmodel &model) {
     const std::string &label = config.m_channel_variable_xaxis_labels[chan][iv];
     const std::string &pname = model.param_names[dm2_param];
 
-    // 10% tolerance, so the documented Fast width (0.0125 for scans to 100 eV^2) passes.
+    // 10% tolerance, so Delta = 0.0125 at 100 eV^2 (e.g. 200 bins over 0-2.5) still passes.
     if(dm2_max <= 1.1 * reliable) {
         log<LOG_INFO>(L"%1% || True L/E binning (variable %2%, widest bin %3% km/GeV): binned predictions are reliable up to dm^2 = %4% eV^2 and alias at %5% eV^2; this fit reaches dm^2 = %6% eV^2 (%7%).")
             % __func__ % iv % num(width).c_str() % num(reliable).c_str() % num(alias).c_str() % num(dm2_max).c_str() % pname.c_str();
