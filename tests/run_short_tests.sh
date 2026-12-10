@@ -1179,6 +1179,16 @@ else
     note "FAIL  t95eclsclosure  (toys off the Gaussian-CLs moments of a linear statistic; see ${TAG}_t95cls_cls_observed.txt)"
     FAIL=$((FAIL+1))
 fi
+# p1 is the conservative (k+1)/(n+1), never 0, and no cell is excluded on an empty
+# null tail (p0 = 0): those were excluded before, even with no sensitivity.
+if awk '!/^#/ { n++; if ($5 < 1/($8+1) - 1e-6 || ($4 == 0 && $14 == 1)) bad++ } END { exit !(n > 0 && bad == 0) }' \
+       "${TAG}_t95cls_cls_observed.txt" 2>/dev/null; then
+    note "PASS  t95gclsptail  (p1 >= 1/(n+1) everywhere, nothing excluded beyond every null toy)"
+    PASS=$((PASS+1))
+else
+    note "FAIL  t95gclsptail  (p1 = 0 somewhere, or a cell excluded with p0 = 0)"
+    FAIL=$((FAIL+1))
+fi
 # The band from 200 null throws has contours to refine around.
 run_test_tag t95fclscleanup  t95cls --use-fake-data "${LIN[@]}" "${CLS[@]}" --mode band-cleanup --n-pe-min 200
 

@@ -2298,10 +2298,15 @@ Rules and costs:
   null plus one per cell. With only covariance-type systematics (no splines,
   MicroBooNE's setup) each fit is a single χ² evaluation and a 150k-toy bank takes
   seconds.
-- **Toy budget**: exclusion at 95% needs p1 resolved near 0.05 × p0, so a few
-  hundred toys per cell at the threshold; `observed` logs how many cells lie within
-  2σ (toy statistics) of CLs = 1 − CL and should be topped up there
-  (`init-bank` again, or `--update-only-layer`). A few hundred null throws at least.
+- **Toy budget**: from k of n toys at or beyond the observed value, p1 = (k1+1)/(n1+1)
+  — the conservative Monte Carlo p-value, so a true point is excluded at most 1 − CL
+  of the time whatever the toy count — and p0 = k0/n0. A cell can therefore only be
+  excluded at 95% once it holds about 2/0.05 ≈ 40 toys (p0 ≈ ½), and the threshold is
+  resolved only with a few hundred; `observed` logs how many cells lie within 2σ (toy
+  statistics) of CLs = 1 − CL and should be topped up there (`init-bank` again, or
+  `--update-only-layer`). Data beyond every null throw (k0 = 0) leave CLs unknown:
+  such a cell is allowed if p1 > 1 − CL (CLs ≥ p1), otherwise undecidable, never
+  excluded. A few hundred null throws at least.
 - **Why not the Gaussian approximation**: Gaussian CLs assumes Δχ² is normal with
   mean ±Δχ²_Asimov. That holds when the statistic is linear in the data, which
   needs one covariance for both hypotheses. PROfit's default covariance is rebuilt

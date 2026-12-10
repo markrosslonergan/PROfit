@@ -1152,33 +1152,47 @@ ClsValue cls_at(const ClsTables &T, int cell, float dchi2, int min_alt, int min_
     if (alt.empty() || null.empty()) return v;
     v.decidable = v.n_alt >= min_alt && v.n_null >= min_null;
 
-    // Right-tail p-values: the fraction of toys at least as 4nu-disfavouring as dchi2.
+    // Right-tail p-values, counting the toys at least as 4nu-disfavouring as dchi2.
+    // p1 = (k1+1)/(n1+1) is the conservative Monte Carlo p-value: P(p1 <= a | 4nu) <= a
+    // for any toy count, so a true point is excluded at most a fraction 1 - CL of the
+    // time. (k1/n1 is 0 whenever no toy reaches the data, which excluded cells with
+    // no sensitivity and over-excluded with small banks.)
     const double n1 = (double)alt.size(), n0 = (double)null.size();
     const double k1 = (double)(alt.end()  - std::lower_bound(alt.begin(),  alt.end(),  dchi2));
     const double k0 = (double)(null.end() - std::lower_bound(null.begin(), null.end(), dchi2));
-    const double p1 = k1 / n1, p0 = k0 / n0;
+    const double p1 = (k1 + 1.0) / (n1 + 1.0), p0 = k0 / n0;
     v.p1 = (float)p1;
     v.p0 = (float)p0;
-    if (p0 <= 0.0) {
-        // Beyond every null toy: excluded when no alternative toy reaches it either.
+    const double s1 = std::sqrt(p1 * (1.0 - p1) / n1);
+    if (k0 == 0.0) {
+        // Beyond every null toy: CLs is unknown. Only CLs >= p1 is (p0 <= 1), see cls_verdict.
         v.beyond_null = true;
-        v.cls = p1 > 0.0 ? 1.0f : 0.0f;
-        v.cls_err = (float)(1.0 / n1);
+        v.cls = std::numeric_limits<float>::quiet_NaN();
+        v.cls_err = std::numeric_limits<float>::quiet_NaN();
         return v;
     }
     const double cls = p1 / p0;
-    // Binomial errors; an empty tail counts as one toy's worth of uncertainty.
-    const double s1 = p1 > 0.0 ? std::sqrt(p1 * (1.0 - p1) / n1) : 1.0 / n1;
     const double s0 = std::sqrt(p0 * (1.0 - p0) / n0);
     v.cls = (float)cls;
     v.cls_err = (float)std::sqrt(std::pow(s1 / p0, 2) + std::pow(cls * s0 / p0, 2));
     return v;
 }
 
+int cls_verdict(const ClsValue &v, float cl)
+{
+    if (!v.decidable) return -1;
+    const float alpha = 1.0f - cl;
+    if (v.beyond_null) return v.p1 > alpha ? 0 : -1;
+    return v.cls <= alpha ? 1 : 0;
+}
+
 float cls_contour_field(const ClsValue &v, float cl)
 {
-    if (!v.decidable) return std::numeric_limits<float>::quiet_NaN();
-    return std::log10(std::max(v.cls, 1e-6f)) - std::log10(1.0f - cl);
+    const int verdict = cls_verdict(v, cl);
+    if (verdict < 0) return std::numeric_limits<float>::quiet_NaN();
+    // An allowed cell beyond every null toy sits at its lower bound CLs >= p1.
+    const float c = v.beyond_null ? v.p1 : v.cls;
+    return std::log10(std::max(c, 1e-6f)) - std::log10(1.0f - cl);
 }
 
 } // namespace afc

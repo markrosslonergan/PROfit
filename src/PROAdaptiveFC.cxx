@@ -297,9 +297,10 @@ static BrazilAggregation aggregate_cls_throws(
             const auto &dchi2 = arc.per_throw_dchi2[(size_t)t];
             for (int c = 0; c < n_cells; ++c) {
                 if (!decidable[(size_t)c]) continue;
+                // The throw is in its own null sample, so k0 >= 1 and the verdict is never undecidable here.
                 const ClsValue v = cls_at(tables, c, dchi2[(size_t)c], min_alt, min_null);
                 for (int k = 0; k < n_cl; ++k)
-                    agg.per_throw_verdicts[(size_t)t][(size_t)k][(size_t)c] = v.cls > 1.0f - cl_targets[(size_t)k] ? 1 : 0;
+                    agg.per_throw_verdicts[(size_t)t][(size_t)k][(size_t)c] = cls_verdict(v, cl_targets[(size_t)k]) == 1 ? 0 : 1;
             }
         }
     };
@@ -1218,8 +1219,10 @@ AdaptiveFCResult run_adaptive_fc(
                              xlabel, ylabel, acfg.logx, acfg.logy, xlog_axis, ylog_axis);
         std::vector<float> log_cls((size_t)bank.n_cells, 0.0f);
         for (int c = 0; c < bank.n_cells; ++c)
-            if (values[(size_t)c].decidable) log_cls[(size_t)c] = std::log10(std::max(values[(size_t)c].cls, 1e-4f));
-        plot_cell_value_map_pdf(bank, log_cls, "Observed CL_{s} (undecidable cells at 0)",
+            if (values[(size_t)c].decidable)
+                log_cls[(size_t)c] = std::log10(std::max(values[(size_t)c].beyond_null ? values[(size_t)c].p1
+                                                                                         : values[(size_t)c].cls, 1e-4f));
+        plot_cell_value_map_pdf(bank, log_cls, "Observed CL_{s} (beyond all null toys: p_{1}, a lower bound; undecidable: 0)",
                                 acfg.output_tag + "_cls_observed_map.pdf", xlabel, ylabel, "log_{10} CL_{s}",
                                 acfg.logx, acfg.logy, xlog_axis, ylog_axis);
         save_cls_observed_root(bank, obs, tables, values, acfg.cl_targets, field,
@@ -1249,7 +1252,7 @@ AdaptiveFCResult run_adaptive_fc(
                                  obs.dchi2_obs[(size_t)c], v.p0, v.p1, v.cls, v.cls_err, v.n_alt, v.n_null,
                                  ma.first, mn.first, ma.second, mn.second);
                     for (float cl : acfg.cl_targets)
-                        std::fprintf(f, " %d", !v.decidable ? -1 : (v.cls <= 1.0f - cl ? 1 : 0));
+                        std::fprintf(f, " %d", cls_verdict(v, cl));
                     for (int i : bank.manifest.profile_idx) {
                         const auto &t = bank.cell_truth_phys[(size_t)c];
                         const float z = (size_t)i < t.size() ? t[(size_t)i] : 0.0f;
@@ -1278,7 +1281,7 @@ AdaptiveFCResult run_adaptive_fc(
             std::vector<std::pair<float, int>> near;
             for (int c = 0; c < bank.n_cells; ++c) {
                 const auto &v = values[(size_t)c];
-                if (!v.decidable) continue;
+                if (!v.decidable || v.beyond_null) continue;
                 const float d = std::abs(std::log10(std::max(v.cls, 1e-6f)) - std::log10(alpha));
                 if (d < std::log10(3.0f)) near.emplace_back(d, c);
             }
@@ -1301,17 +1304,19 @@ AdaptiveFCResult run_adaptive_fc(
             const float alpha = 1.0f - acfg.cl_targets[k];
             int n_ex = 0, n_ok = 0, n_und = 0, n_marginal = 0;
             for (const auto &v : values) {
-                if (!v.decidable) { ++n_und; continue; }
-                if (v.cls <= alpha) ++n_ex; else ++n_ok;
-                if (std::abs(v.cls - alpha) < 2.0f * v.cls_err) ++n_marginal;
+                const int verdict = cls_verdict(v, acfg.cl_targets[k]);
+                if (verdict < 0) { ++n_und; continue; }
+                if (verdict == 1) ++n_ex; else ++n_ok;
+                if (!v.beyond_null && std::abs(v.cls - alpha) < 2.0f * v.cls_err) ++n_marginal;
             }
             log<LOG_INFO>(L"%1% || observed CLs %2%%%: excluded=%3%, allowed=%4%, undecidable=%5%; %6% decided cells "
                           L"lie within 2 sigma (toy statistics) of CLs = %7% -- top up the bank there if they matter.")
                 % __func__ % (acfg.cl_targets[k] * 100.0f) % n_ex % n_ok % n_und % n_marginal % alpha;
         }
         if (n_beyond > 0)
-            log<LOG_WARNING>(L"%1% || observed: at %2% cells the data lie beyond every null throw (p0 = 0); CLs is set "
-                             L"from p1 alone there. More null throws resolve it.") % __func__ % n_beyond;
+            log<LOG_WARNING>(L"%1% || observed: at %2% cells the data lie beyond every null throw (p0 = 0), so CLs is "
+                             L"unknown there: such a cell is allowed if p1 alone exceeds 1 - CL (CLs >= p1), otherwise "
+                             L"undecidable. More null throws resolve it.") % __func__ % n_beyond;
 
         res.bank_path    = bank_file;
         res.n_meta_cells = bank.n_cells;

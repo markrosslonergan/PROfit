@@ -206,19 +206,24 @@ ClsTables build_cls_tables(const PEBank &bank, const BrazilArchive *null_arc);
 
 // CLs of one cell at an observed statistic (MicroBooNE convention):
 // p1 = P(dchi2 >= obs | 4nu), p0 = P(dchi2 >= obs | 3nu), CLs = p1/p0, and the
-// cell is excluded at CL when CLs <= 1 - CL.
+// cell is excluded at CL when CLs <= 1 - CL. From toy counts k of n:
+// p1 = (k1+1)/(n1+1) (conservative), p0 = k0/n0; k0 = 0 leaves CLs undefined.
 struct ClsValue {
     float p0 = 1.0f, p1 = 1.0f;
-    float cls = 1.0f;
-    float cls_err = 0.0f;     ///< Binomial error from the finite toy counts.
+    float cls = 1.0f;         ///< NaN when beyond_null.
+    float cls_err = 0.0f;     ///< Binomial error from the finite toy counts (NaN when beyond_null).
     int   n_alt = 0, n_null = 0;
     bool  decidable = false;  ///< Enough toys of both kinds.
-    bool  beyond_null = false; ///< Observed beyond every null toy (p0 = 0).
+    bool  beyond_null = false; ///< Observed beyond every null toy (k0 = 0).
 };
 ClsValue cls_at(const ClsTables &T, int cell, float dchi2, int min_alt, int min_null);
 
+// 1 = excluded at CL, 0 = allowed, -1 = undecidable: too few toys, or beyond every
+// null toy with p1 <= 1 - CL (then only CLs >= p1 is known, which cannot exclude).
+int cls_verdict(const ClsValue &v, float cl);
+
 // Signed per-cell field whose zero is the CLs = 1 - CL boundary (negative = excluded),
-// log10(CLs) - log10(1 - CL); NaN where undecidable.
+// log10(CLs) - log10(1 - CL); NaN where cls_verdict is undecidable.
 float cls_contour_field(const ClsValue &v, float cl);
 
 // --------------------------------------------------------------------

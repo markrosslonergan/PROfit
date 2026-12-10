@@ -201,7 +201,9 @@ is refused at once; older builds only warned and ran build-mesh, overwriting `TA
 ### `freq-cls`
 Frequentist CLs (MicroBooNE): per cell, Δχ² = χ²(cell) − χ²(null) with physics pinned in both
 and nuisances fitted; CLs = p1/p0, p1 = P(Δχ² ≥ obs | cell) from the bank, p0 = P(Δχ² ≥ obs |
-null) from the null throws; excluded when CLs ≤ 1 − CL. Same mesh/bank/merge machinery and
+null) from the null throws; excluded when CLs ≤ 1 − CL. p1 = (k+1)/(n+1) (conservative: a cell
+needs ≈ 40 toys before it can be excluded at 95%); data beyond every null toy are undecidable
+unless p1 alone exceeds 1 − CL. Same mesh/bank/merge machinery and
 options as fc-adaptive (axes, `--throws`, `--prepass-*`, `--p-thresh`, `--baseline-level`,
 `--n-pe-min/max`, `--update-*layer`, `--merge-input`, `--cleanup-*`, `--flag`), and the
 same `TAG_OUT_mesh.bin`; its bank and throws are separate files that fc-adaptive refuses.

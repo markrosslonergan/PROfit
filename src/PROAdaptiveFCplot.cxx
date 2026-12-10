@@ -1915,7 +1915,8 @@ void plot_cls_cell_distributions_pdf(
         leg->SetHeader(Form("%s = %.4g, %s = %.4g", xlabel.c_str(), xphys, ylabel.c_str(), yphys), "L");
         leg->AddEntry(h_null, Form("3#nu toys (N = %d), p_{0} = %.3f", v.n_null, v.p0), "f");
         leg->AddEntry(h_alt,  Form("4#nu toys (N = %d), p_{1} = %.3g", v.n_alt, v.p1), "f");
-        leg->AddEntry(l_obs,  Form("observed, CL_{s} = %.3g #pm %.2g", v.cls, v.cls_err), "l");
+        leg->AddEntry(l_obs,  v.beyond_null ? Form("observed, beyond all 3#nu toys: CL_{s} #geq %.3g", v.p1)
+                                            : Form("observed, CL_{s} = %.3g #pm %.2g", v.cls, v.cls_err), "l");
         leg->Draw();
 
         drawVersionWatermark(&c);
@@ -2004,7 +2005,7 @@ void save_cls_observed_root(
         centre(tables.alt[(size_t)idx], mean_alt, median_alt, sd_alt);
         centre(tables.null[(size_t)idx], mean_null, median_null, sd_null);
         for (size_t k = 0; k < cl_targets.size(); ++k)
-            verdict[k] = !v.decidable ? -1 : (v.cls <= 1.0f - cl_targets[k] ? 1 : 0);
+            verdict[k] = cls_verdict(v, cl_targets[k]);
         t.Fill();
     }
     t.Write();
