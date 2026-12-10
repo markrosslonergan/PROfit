@@ -2276,8 +2276,18 @@ of null experiments that do *not* exclude each cell.
 
 Rules and costs:
 
-- **Every non-axis physics parameter must be `--fix`'d**: both hypotheses are
-  fixed points (for a 3+1 plane, fix the third parameter; profiling is refused).
+- **Every non-axis physics parameter is `--fix`'d or profiled**: both hypotheses
+  are fixed points. `--fix z` puts the third parameter of a 3+1 plane at its CV in
+  every cell. `--profile-params z` is MicroBooNE's construction: at each cell, z is
+  fitted to the analysed dataset once (`init-bank`, at that cell's axis values) and
+  then held at that ẑ(cell) for the cell's toys, its share of every null throw and
+  the observed statistic; it is not refitted per toy. The bank then belongs to that
+  dataset: run every stage with the same data options and the same
+  `--profile-params` (`observed` refuses another dataset; `--force` overrides). The
+  expected band is data-dependent too: each cell's 4ν hypothesis carries the data's
+  ẑ. `observed` adds a ẑ map (`_cls_observed_zhat_<z>.pdf`) and `zhat_<z>` columns
+  to `_cls_observed.txt`. Because ẑ minimises the data's χ² over z, the profiled
+  observed Δχ² never exceeds the `--fix z` one at any cell (suite t96).
 - **The null** is every physics parameter at its model default (no oscillation
   for the SBL models). `--null name value ...` (physical units) moves it, e.g. for
   long-baseline models. The same `--null`, `-c`, `--fix` values, axes,

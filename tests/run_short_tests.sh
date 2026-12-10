@@ -1182,6 +1182,33 @@ fi
 # The band from 200 null throws has contours to refine around.
 run_test_tag t95fclscleanup  t95cls --use-fake-data "${LIN[@]}" "${CLS[@]}" --mode band-cleanup --n-pe-min 200
 
+# Profiled third parameter (MicroBooNE): xi fitted to the data once per cell and held
+# there. On an injected signal, the same mesh run with xi profiled and with xi fixed at
+# its CV: the profiled observed statistic is a minimum over xi, so it can never exceed
+# the fixed one at any cell. Another dataset, or a missing --profile-params, is refused.
+COMMON=(-x local_3p1.xml -t "${TAG}3p1" -n 1 -v 2 --seed 405 --preset fast)
+P3=(--use-fake-data --syst-list MCStat -i dmsq 1 sinsq2thmue 0.003 xi 1)
+CLS3=(freq-cls --throws 2 --prepass-amr-initial 3 3 --prepass-amr-levels 1 --p-thresh 0.33 --baseline-level 1 "${AX3[@]}")
+run_test_tag t96aclsprofmesh  t96clsp "${P3[@]}" "${CLS3[@]}" --profile-params xi --mode build-mesh
+run_test_tag t96bclsprofbank  t96clsp "${P3[@]}" "${CLS3[@]}" --profile-params xi --mode init-bank --n-pe-min 50 --n-pe-max 100
+run_test_tag t96cclsprofnull  t96clsp "${P3[@]}" "${CLS3[@]}" --profile-params xi --mode null-throws --n-null-throws 30 --n-pe-min 50
+run_test_tag t96dclsprofobs   t96clsp "${P3[@]}" "${CLS3[@]}" --profile-params xi --mode observed --n-pe-min 50
+cp "${TAG}3p1_t96clsp_mesh.bin" "${TAG}3p1_t96clsf_mesh.bin" 2>/dev/null
+run_test_tag t96eclsfixbank   t96clsf "${P3[@]}" --fix xi "${CLS3[@]}" --mode init-bank --n-pe-min 50 --n-pe-max 100
+run_test_tag t96fclsfixnull   t96clsf "${P3[@]}" --fix xi "${CLS3[@]}" --mode null-throws --n-null-throws 30 --n-pe-min 50
+run_test_tag t96gclsfixobs    t96clsf "${P3[@]}" --fix xi "${CLS3[@]}" --mode observed --n-pe-min 50
+if paste <(grep -v '^#' "${TAG}3p1_t96clsp_cls_observed.txt" 2>/dev/null) <(grep -v '^#' "${TAG}3p1_t96clsf_cls_observed.txt" 2>/dev/null) \
+   | awk '{ h=(NF+1)/2; n++; p=$3; f=$(h+3); if (p > f + 0.02 + 1e-3*(f<0?-f:f)) bad++ } END { exit !(n > 0 && bad == 0) }'; then
+    note "PASS  t96hclsprofmin  (profiled observed delta chi^2 <= fixed-xi one at every cell)"
+    PASS=$((PASS+1))
+else
+    note "FAIL  t96hclsprofmin  (profiled statistic above the fixed-xi one somewhere: xi-hat is not the data's minimum)"
+    FAIL=$((FAIL+1))
+fi
+expect_fail_tag t96iclsprofdata t96clsp --use-fake-data --syst-list MCStat -i dmsq 1 sinsq2thmue 0.01 xi 1 "${CLS3[@]}" --profile-params xi --mode observed --n-pe-min 50
+expect_fail_tag t96jclsprofmiss t96clsp "${P3[@]}" "${CLS3[@]}" --mode observed --n-pe-min 50
+COMMON=("${SAVED_COMMON[@]}")
+
 note "----------------------------------------------------------------------"
 note "RESULT: $PASS passed, $FAIL failed  (outputs in $RUNDIR)"
 exit "$FAIL"

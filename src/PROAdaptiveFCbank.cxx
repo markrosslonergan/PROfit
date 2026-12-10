@@ -550,10 +550,17 @@ static PEBankRecord run_one_pe(const AdaptivePEArgs &args)
 
     if (args.null_phys) {
         // freq-cls: the toy fitted with physics pinned at the cell, then at the null.
+        // Profiled parameters are pinned too, at the cell's truth (the data's
+        // conditional best fit): each CLs hypothesis is a fixed point.
+        Eigen::VectorXf lb_cell = lb_syst, ub_cell = ub_syst;
+        for (size_t j = 0; j < nphys; ++j) {
+            lb_cell((int)j) = ub_cell((int)j) = args.truth_phys[j];
+            if (spec.free_mask[j]) rec.phys_hat.push_back(args.truth_phys[j]);
+        }
         auto t0 = std::chrono::steady_clock::now();
-        const auto [chi2_cell, best_cell] = pinned_physics_fit(*metric, lb_syst, ub_syst, *args.fitconfig, dseed(rng), {});
+        const auto [chi2_cell, best_cell] = pinned_physics_fit(*metric, lb_cell, ub_cell, *args.fitconfig, dseed(rng), {});
         timing.constrained_us += FitTiming::since_us(t0);
-        Eigen::VectorXf lb_null = lb_syst, ub_null = ub_syst;
+        Eigen::VectorXf lb_null = lb_cell, ub_null = ub_cell;
         Eigen::VectorXf seed_null = best_cell;
         for (size_t j = 0; j < nphys; ++j)
             lb_null((int)j) = ub_null((int)j) = seed_null((int)j) = args.null_phys[j];
@@ -970,6 +977,13 @@ AsimovObs compute_asimov_obs(
             const auto t0 = std::chrono::steady_clock::now();
             if (reference_phys) {
                 // Every physics parameter is pinned; start from the null fit's nuisances.
+                // A cell with its own physics point (profiled parameters at the data's
+                // conditional best fit) is pinned there instead.
+                const bool own_point = cell_seed_phys && (size_t)c < cell_seed_phys->size()
+                                    && (*cell_seed_phys)[(size_t)c].size() == nphys;
+                for (size_t j = 0; j < nphys; ++j)
+                    if (j != xaxis_idx && j != yaxis_idx)
+                        lb((int)j) = ub((int)j) = own_point ? (*cell_seed_phys)[(size_t)c][j] : spec.pin_val(j);
                 Eigen::VectorXf seed = reference_best;
                 for (size_t j = 0; j < nphys; ++j) seed((int)j) = lb((int)j);
                 const float chi2_s = pinned_physics_fit(*metric, lb, ub, fitconfig, dseed(thread_rng), {seed}).first;

@@ -52,10 +52,8 @@ static void run_adaptive(const PROconfig &config, const PROpeller &prop, PROmetr
     acfg.yvar_explicit = cmd->get_option("--yvar")->count() > 0;
     acfg.phys_lb = metric.GetModel().lb;
     acfg.phys_ub = metric.GetModel().ub;
-    if (!cls) {
-        acfg.legacy_nuisance_pin = options.afc_legacy_nuisance_pin;
-        acfg.profile_params = options.afc_profile_params;
-    }
+    if (!cls) acfg.legacy_nuisance_pin = options.afc_legacy_nuisance_pin;
+    acfg.profile_params = options.afc_profile_params;
     acfg.cls_null_point = options.cls_null_point;
     acfg.force = options.force;
     acfg.data_fitconfig = fitConfig;

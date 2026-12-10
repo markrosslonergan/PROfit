@@ -454,13 +454,18 @@ AdaptiveFCResult run_adaptive_fc(
 
     // freq-cls: every hypothesis is a fixed physics point, H1 = (cell, pinned
     // physics) and H0 = the null. Artifacts get their own file names, so one -o
-    // can hold an FC and a CLs construction on the same mesh.
+    // can hold an FC and a CLs construction on the same mesh. --profile-params
+    // (MicroBooNE's construction): each profiled parameter is fitted to the
+    // dataset once per cell (the bank's cell_truth_phys) and pinned there for
+    // that cell's toys, its share of every null throw and the observed statistic.
     const bool cls = acfg.statistic == AFCStatistic::CLs;
     Eigen::VectorXf null_phys = model->default_val;
+    // CLs fits never float physics: the per-cell points carry the profiled values.
+    const NuisanceSpec cls_spec = make_nuisance_spec(*model, {});
     if (cls) {
-        if (!profile_idx.empty() || acfg.legacy_nuisance_pin) {
-            log<LOG_ERROR>(L"%1% || freq-cls tests fixed physics points: --profile-params / --legacy-nuisance-pin do not apply. "
-                           L"--fix every physics parameter that is not an axis.") % __func__;
+        if (acfg.legacy_nuisance_pin) {
+            log<LOG_ERROR>(L"%1% || freq-cls: --legacy-nuisance-pin does not apply; --fix or --profile-params every "
+                           L"physics parameter that is not an axis.") % __func__;
             res.ok = false;
             return res;
         }
@@ -532,8 +537,9 @@ AdaptiveFCResult run_adaptive_fc(
             if (i != xaxis_idx && i != yaxis_idx && model->lb(i) < model->ub(i) && !spec.free_mask[i])
                 loose += (loose.empty() ? "" : ", ") + model->param_names[i];
         if (cls && !loose.empty()) {
-            log<LOG_ERROR>(L"%1% || physics parameter(s) %2% are neither axes nor fixed. Every freq-cls hypothesis is a "
-                           L"fixed physics point: --fix them (they then sit at their CV in the 4nu hypotheses).")
+            log<LOG_ERROR>(L"%1% || physics parameter(s) %2% are neither axes, fixed nor profiled. Every freq-cls hypothesis "
+                           L"is a fixed physics point: --fix them (at their CV), or --profile-params them (at the data's "
+                           L"best fit in each cell, MicroBooNE's construction).")
                 % __func__ % loose.c_str();
             res.ok = false;
             return res;
@@ -1166,6 +1172,18 @@ AdaptiveFCResult run_adaptive_fc(
         if (n_null < 100)
             log<LOG_WARNING>(L"%1% || observed: %2% null throws; p0 and the band are coarse below a few hundred.")
                 % __func__ % n_null;
+        // A profiled bank's hypotheses are the conditional best fits to ONE dataset.
+        if (bank.manifest.profiled() && DataFingerprint(data) != bank.manifest.data_fp) {
+            if (!acfg.force) {
+                log<LOG_ERROR>(L"%1% || observed: %2% was profiled on a different dataset; its per-cell hypotheses "
+                               L"(--profile-params at that dataset's best fit) do not belong to this one. Build the bank "
+                               L"with the same data options, or pass --force.")
+                    % __func__ % bank_file.c_str();
+                res.ok = false;
+                return res;
+            }
+            log<LOG_WARNING>(L"%1% || observed: classifying a dataset other than the bank's (--force).") % __func__;
+        }
 
         progress.finish_all(false);
         std::vector<std::pair<int, std::string>> ob_cfg{{bank.n_cells, "freq-cls observed cells"}};
@@ -1178,7 +1196,7 @@ AdaptiveFCResult run_adaptive_fc(
             acfg.chi2, acfg.binned, acfg.shape_only, xaxis_idx, yaxis_idx,
             bank.cell_center_x, bank.cell_center_y,
             proseed, nthreads, ob_progress, 0,
-            spec, &cell_keys, nullptr, false, &null_phys);
+            cls_spec, &cell_keys, &bank.cell_truth_phys, false, &null_phys);
         ob_progress.finish_all(true);
 
         const int min_alt = std::max(10, acfg.n_pe_min);
@@ -1213,6 +1231,7 @@ AdaptiveFCResult run_adaptive_fc(
                 std::fprintf(f, "# freq-cls observed: chi2 at the null = %g, %d null throws\n", obs.chi2_osc_global, n_null);
                 std::fprintf(f, "# x_phys y_phys dchi2_obs p0 p1 cls cls_err n_alt n_null mean_alt mean_null sd_alt sd_null");
                 for (float cl : acfg.cl_targets) std::fprintf(f, " excluded_%.4f", cl);
+                for (int i : bank.manifest.profile_idx) std::fprintf(f, " zhat_%s", model->param_names[(size_t)i].c_str());
                 std::fprintf(f, "\n");
                 for (int c = 0; c < bank.n_cells; ++c) {
                     const ClsValue &v = values[(size_t)c];
@@ -1231,11 +1250,19 @@ AdaptiveFCResult run_adaptive_fc(
                                  ma.first, mn.first, ma.second, mn.second);
                     for (float cl : acfg.cl_targets)
                         std::fprintf(f, " %d", !v.decidable ? -1 : (v.cls <= 1.0f - cl ? 1 : 0));
+                    for (int i : bank.manifest.profile_idx) {
+                        const auto &t = bank.cell_truth_phys[(size_t)c];
+                        const float z = (size_t)i < t.size() ? t[(size_t)i] : 0.0f;
+                        std::fprintf(f, " %.6g", model->is_log10[(size_t)i] ? std::pow(10.0f, z) : z);
+                    }
                     std::fprintf(f, "\n");
                 }
                 std::fclose(f);
             }
         }
+
+        if (bank.manifest.profiled())
+            plot_profiled_maps(bank, bank.cell_truth_phys, "Profiled (data best fit)", "cls_observed_zhat");
 
         // The headline figure: the expected band from the null throws with the observed line on top.
         const BrazilAggregation agg = aggregate_cls_throws(bank, arc, acfg.cl_targets, min_alt, min_null, nthreads);
@@ -1450,9 +1477,15 @@ AdaptiveFCResult run_adaptive_fc(
             return res;
         }
         const bool profiled = bank.manifest.profiled();
-        if (profiled) {
+        if (profiled && cls) {
+            log<LOG_WARNING>(L"%1% || null-throws: profiled bank. Each cell's 4nu hypothesis has the profiled parameters "
+                             L"at the bank dataset's best fit, for every throw (not refitted per throw), so the expected "
+                             L"band belongs to that dataset.") % __func__;
+        } else if (profiled) {
             log<LOG_WARNING>(L"%1% || brazil: profile bank. Every throw is classified against toys thrown at the bank "
                              L"dataset's conditional best fit, not at its own: the NOvA-style approximate band.") % __func__;
+        }
+        if (profiled) {
             if (DataFingerprint(data) != bank.manifest.data_fp)
                 log<LOG_WARNING>(L"%1% || brazil: the bank was built for a different dataset than this run's; its toy truths "
                                  L"are that dataset's conditional best fits.") % __func__;
@@ -1536,13 +1569,13 @@ AdaptiveFCResult run_adaptive_fc(
                 acfg.chi2, acfg.binned, acfg.shape_only, xaxis_idx, yaxis_idx,
                 bank.cell_center_x, bank.cell_center_y,
                 proseed, nthreads, silent_progress, 0,
-                spec, &cell_keys, &bank.cell_truth_phys, false, cls ? &null_phys : nullptr);
+                cls ? cls_spec : spec, &cell_keys, &bank.cell_truth_phys, false, cls ? &null_phys : nullptr);
 
             arc.per_throw_global_chi2[(size_t)t_abs] = obs.chi2_osc_global;
             for (int c = 0; c < n_cells; ++c) {
                 arc.per_throw_dchi2[(size_t)t_abs][(size_t)c] = obs.dchi2_obs[(size_t)c];
             }
-            if (profiled) {
+            if (profiled && !cls) {  // CLs pins the profiled values; nothing is refitted per throw
                 auto &phat = arc.per_throw_phys_hat[(size_t)t_abs];
                 for (int c = 0; c < n_cells; ++c)
                     for (int i : bank.manifest.profile_idx)

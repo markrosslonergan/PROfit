@@ -262,7 +262,10 @@ PROfit $O -o cls --seed 4 -d data.xml $CLS --mode observed --n-pe-min 100       
 
 - Everything before `observed` is data-independent (pre-unblinding). Pass the bank's
   `--n-pe-min` to the classifying modes (decidability floor, as fc-adaptive).
-- 3+ physics parameters: `--fix` the non-axis ones (CLs tests fixed points).
+- 3+ physics parameters: `--fix` the non-axis ones, or `--profile-params z` for MicroBooNE's
+  construction (z fitted to the data per cell, then held). Profiled banks are data-dependent:
+  build them with the analysed data loaded (`-d data.xml`) and keep the same data options and
+  `--profile-params` on every stage; the expected band then also uses the data's ẑ.
 - Read `observed`'s log: cells within 2σ (toy statistics) of CLs = 1 − CL need more bank
   toys (`init-bank` again / `--update-only-layer`); "beyond every null throw" needs more
   null throws.

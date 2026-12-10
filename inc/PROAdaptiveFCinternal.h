@@ -150,7 +150,9 @@ struct AsimovObs {
 // default rather than wherever the minimiser drifted; costs one more fit per cell.
 // reference_phys (freq-cls): chi2_osc_global becomes the fit with every physics
 // parameter pinned there (the null), so dchi2_obs is the CLs statistic
-// chi2(cell) - chi2(null). Not combinable with profiled parameters.
+// chi2(cell) - chi2(null). Every cell fit pins all physics too: at
+// cell_seed_phys[c] when given (a profiled bank's per-cell truth), else at the
+// spec's pins. The spec itself must not profile anything.
 AsimovObs compute_asimov_obs(
     const PROconfig &config,
     const PROpeller &prop,

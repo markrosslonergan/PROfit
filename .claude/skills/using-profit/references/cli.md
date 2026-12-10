@@ -213,8 +213,12 @@ same `TAG_OUT_mesh.bin`; its bank and throws are separate files that fc-adaptive
 | `--n-null-throws N` [200] | null toys this run; each = 1 fit at the null + 1 per cell |
 | `--null NAME VALUE…` | null hypothesis, physical units; default = model defaults (no oscillation for SBL) |
 | `--prepass-contour-levels` [3 6 15] | Wilks levels for build-mesh (≈ the Gaussian-CLs band edges + 2) |
+| `--profile-params Z…` | profile non-axis physics to the data per cell, then hold it (same list and data options on every stage) |
 
-Non-axis physics must be `--fix`'d. The bank records `-c`, `--shapeonly`, config, model, the
+Non-axis physics must be `--fix`'d or profiled (`--profile-params z`: z fitted to the data once
+per cell at init-bank, then pinned at ẑ(cell) for that cell's toys, null throws and the observed
+statistic — MicroBooNE's construction; the bank then belongs to that dataset, `observed` refuses
+another). The bank records `-c`, `--shapeonly`, config, model, the
 null, the `--fix` values, axes, `--event-by-event` and the covariance options; every later
 stage refuses a mismatch.
 
