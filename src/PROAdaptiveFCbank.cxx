@@ -134,12 +134,15 @@ bool save_bank(const PEBank &bank, const std::string &path) {
     }
     try {
         boost::archive::binary_oarchive oa(ofs);
-        // Legacy banks keep the v2 layout byte for byte; profile banks append a tail, and
-        // banks thrown with statistical overlap add its fingerprint after it.
+        // Legacy banks keep the v2 layout byte for byte; profile banks append a tail,
+        // banks thrown with statistical overlap add its fingerprint after it, and CLs
+        // banks add the statistic and their setup fingerprint after that.
         const bool tail = bank.manifest.has_tail();
         const bool overlap = bank.manifest.overlap_fp != 0;
+        const bool cls = bank.manifest.statistic != 0;
         uint32_t magic = PEBank::MAGIC;
-        uint16_t version = overlap ? PEBank::VERSION_OVERLAP : (tail ? PEBank::VERSION : 2);
+        uint16_t version = cls ? PEBank::VERSION_CLS
+                         : overlap ? PEBank::VERSION_OVERLAP : (tail ? PEBank::VERSION : 2);
         oa & magic;
         oa & version;
         oa & const_cast<PEBank &>(bank); // boost serialize() takes non-const ref
@@ -152,7 +155,11 @@ bool save_bank(const PEBank &bank, const std::string &path) {
                 for (const auto &r : bank.cell_pes[c])
                     phat[c].insert(phat[c].end(), r.phys_hat.begin(), r.phys_hat.end());
             oa & phat;
-            if (overlap) oa & const_cast<uint64_t &>(bank.manifest.overlap_fp);
+            if (overlap || cls) oa & const_cast<uint64_t &>(bank.manifest.overlap_fp);
+            if (cls) {
+                oa & const_cast<uint8_t &>(bank.manifest.statistic);
+                oa & const_cast<uint64_t &>(bank.manifest.setup_fp);
+            }
         }
     } catch (const std::exception &e) {
         log<LOG_ERROR>(L"%1% || save_bank: serialisation error: %2%") % __func__ % e.what();
@@ -182,9 +189,10 @@ bool load_bank(PEBank &bank_out, const std::string &path) {
                 % __func__ % path.c_str() % magic % (uint32_t)PEBank::MAGIC;
             return false;
         }
-        if (version != 2 && version != PEBank::VERSION && version != PEBank::VERSION_OVERLAP) {
-            log<LOG_ERROR>(L"%1% || load_bank: version mismatch in %2% (got %3%, expected 2, %4% or %5%).")
-                % __func__ % path.c_str() % (int)version % (int)PEBank::VERSION % (int)PEBank::VERSION_OVERLAP;
+        if (version != 2 && version != PEBank::VERSION && version != PEBank::VERSION_OVERLAP
+            && version != PEBank::VERSION_CLS) {
+            log<LOG_ERROR>(L"%1% || load_bank: version mismatch in %2% (got %3%, expected 2 to %4%).")
+                % __func__ % path.c_str() % (int)version % (int)PEBank::VERSION_CLS;
             return false;
         }
         ia & bank_out;
@@ -207,6 +215,10 @@ bool load_bank(PEBank &bank_out, const std::string &path) {
                     pes[k].phys_hat.assign(phat[c].begin() + k * nprof, phat[c].begin() + (k + 1) * nprof);
             }
             if (version >= PEBank::VERSION_OVERLAP) ia & bank_out.manifest.overlap_fp;
+            if (version >= PEBank::VERSION_CLS) {
+                ia & bank_out.manifest.statistic;
+                ia & bank_out.manifest.setup_fp;
+            }
         }
     } catch (const std::exception &e) {
         log<LOG_ERROR>(L"%1% || load_bank: deserialisation error: %2%") % __func__ % e.what();
@@ -286,15 +298,22 @@ bool save_brazil_archive(const BrazilArchive &arc, const std::string &path) {
         // and archives thrown with statistical overlap add its fingerprint after it.
         const bool tail = arc.manifest.has_tail();
         const bool overlap = arc.manifest.overlap_fp != 0;
+        const bool cls = arc.manifest.statistic != 0;
         uint32_t magic = BrazilArchive::MAGIC;
-        uint16_t version = overlap ? BrazilArchive::VERSION_OVERLAP : (tail ? BrazilArchive::VERSION : 1);
+        uint16_t version = cls ? BrazilArchive::VERSION_CLS
+                         : overlap ? BrazilArchive::VERSION_OVERLAP : (tail ? BrazilArchive::VERSION : 1);
         oa & magic;
         oa & version;
         oa & const_cast<BrazilArchive &>(arc);
         if (tail) {
             oa & const_cast<ProfileManifest &>(arc.manifest);
             oa & const_cast<std::vector<std::vector<float>> &>(arc.per_throw_phys_hat);
-            if (overlap) oa & const_cast<uint64_t &>(arc.manifest.overlap_fp);
+            if (overlap || cls) oa & const_cast<uint64_t &>(arc.manifest.overlap_fp);
+            if (cls) {
+                oa & const_cast<uint8_t &>(arc.manifest.statistic);
+                oa & const_cast<uint64_t &>(arc.manifest.setup_fp);
+                oa & const_cast<uint64_t &>(arc.cell_fp);
+            }
         }
     } catch (const std::exception &e) {
         log<LOG_ERROR>(L"%1% || save_brazil_archive: serialisation error: %2%") % __func__ % e.what();
@@ -322,9 +341,10 @@ bool load_brazil_archive(BrazilArchive &arc_out, const std::string &path) {
                 % __func__ % path.c_str() % magic % (uint32_t)BrazilArchive::MAGIC;
             return false;
         }
-        if (version != 1 && version != BrazilArchive::VERSION && version != BrazilArchive::VERSION_OVERLAP) {
-            log<LOG_ERROR>(L"%1% || load_brazil_archive: version mismatch in %2% (got %3%, expected 1, %4% or %5%).")
-                % __func__ % path.c_str() % (int)version % (int)BrazilArchive::VERSION % (int)BrazilArchive::VERSION_OVERLAP;
+        if (version != 1 && version != BrazilArchive::VERSION && version != BrazilArchive::VERSION_OVERLAP
+            && version != BrazilArchive::VERSION_CLS) {
+            log<LOG_ERROR>(L"%1% || load_brazil_archive: version mismatch in %2% (got %3%, expected 1 to %4%).")
+                % __func__ % path.c_str() % (int)version % (int)BrazilArchive::VERSION_CLS;
             return false;
         }
         ia & arc_out;
@@ -334,6 +354,11 @@ bool load_brazil_archive(BrazilArchive &arc_out, const std::string &path) {
             ia & arc_out.manifest;
             ia & arc_out.per_throw_phys_hat;
             if (version >= BrazilArchive::VERSION_OVERLAP) ia & arc_out.manifest.overlap_fp;
+            if (version >= BrazilArchive::VERSION_CLS) {
+                ia & arc_out.manifest.statistic;
+                ia & arc_out.manifest.setup_fp;
+                ia & arc_out.cell_fp;
+            }
         }
     } catch (const std::exception &e) {
         log<LOG_ERROR>(L"%1% || load_brazil_archive: deserialisation error: %2%") % __func__ % e.what();
@@ -342,6 +367,16 @@ bool load_brazil_archive(BrazilArchive &arc_out, const std::string &path) {
     log<LOG_INFO>(L"%1% || load_brazil_archive: read %2% (throws=%3%, n_cells=%4%).")
         % __func__ % path.c_str() % (int)arc_out.per_throw_dchi2.size() % arc_out.n_cells;
     return true;
+}
+
+uint64_t CellFootprintHash(const PEBank &bank) {
+    std::vector<int32_t> buf{bank.finest_nx, bank.finest_ny, bank.n_cells};
+    buf.insert(buf.end(), bank.cell_i_bl.begin(), bank.cell_i_bl.end());
+    buf.insert(buf.end(), bank.cell_j_bl.begin(), bank.cell_j_bl.end());
+    buf.insert(buf.end(), bank.cell_step.begin(), bank.cell_step.end());
+    uint64_t h[2] = {0, 0};
+    MurmurHash3_x64_128(buf.data(), (int)(buf.size() * sizeof(int32_t)), 0xCE11u, h);
+    return h[0] ^ h[1];
 }
 
 uint64_t DataFingerprint(const PROdata &data) {
@@ -410,9 +445,30 @@ struct AdaptivePEArgs {
     const float *truth_phys = nullptr;      ///< Toy truth of every physics param (model space); axes at the cell centre.
     const NuisanceSpec *spec = nullptr;     ///< Which physics params float in the constrained fit.
     const OverlapFractions *overlap = nullptr; ///< Expected statistical-overlap fractions at the cell truth (MC overlap only).
+    const float *null_phys = nullptr;       ///< freq-cls: the null hypothesis (model space). Set ⇒ CLs statistic, no free-physics fit.
     uint32_t seed;
     FitTiming *timing = nullptr;  ///< Worker-local fit timings (log only).
 };
+
+// Nuisance-only fit with every physics parameter pinned by the bounds. With no
+// spline free either, the profiled chi^2 is the chi^2 at the point: one evaluation.
+static std::pair<float, Eigen::VectorXf> pinned_physics_fit(PROmetric &metric,
+                                                            const Eigen::VectorXf &lb,
+                                                            const Eigen::VectorXf &ub,
+                                                            const PROfitterConfig &fitconfig,
+                                                            uint32_t seed,
+                                                            const std::vector<Eigen::VectorXf> &seeds)
+{
+    metric.setBounds(lb, ub);
+    if (lb.size() == 0 || (ub - lb).cwiseAbs().maxCoeff() < 1e-10f) {
+        Eigen::VectorXf x = lb;
+        Eigen::VectorXf grad = Eigen::VectorXf::Zero(x.size());
+        return {metric(x, grad, false), x};
+    }
+    PROfitter fitter(ub, lb, fitconfig, seed);
+    const float chi2 = seeds.empty() ? fitter.Fit(metric) : fitter.Fit(metric, seeds);
+    return {chi2, fitter.best_fit};
+}
 
 // Run a single PE at the pinned cell coords. Returns the PEBankRecord with
 // chi2_syst, chi2_osc, dchi2, and the seed used.
@@ -491,6 +547,26 @@ static PEBankRecord run_one_pe(const AdaptivePEArgs &args)
 
     FitTiming local_timing;
     FitTiming &timing = args.timing ? *args.timing : local_timing;
+
+    if (args.null_phys) {
+        // freq-cls: the toy fitted with physics pinned at the cell, then at the null.
+        auto t0 = std::chrono::steady_clock::now();
+        const auto [chi2_cell, best_cell] = pinned_physics_fit(*metric, lb_syst, ub_syst, *args.fitconfig, dseed(rng), {});
+        timing.constrained_us += FitTiming::since_us(t0);
+        Eigen::VectorXf lb_null = lb_syst, ub_null = ub_syst;
+        Eigen::VectorXf seed_null = best_cell;
+        for (size_t j = 0; j < nphys; ++j)
+            lb_null((int)j) = ub_null((int)j) = seed_null((int)j) = args.null_phys[j];
+        t0 = std::chrono::steady_clock::now();
+        const float chi2_null = pinned_physics_fit(*metric, lb_null, ub_null, *args.fitconfig, dseed(rng), {seed_null}).first;
+        timing.free_us += FitTiming::since_us(t0);
+        metric->freeParams();
+        rec.chi2_syst = chi2_cell;
+        rec.chi2_osc  = chi2_null;
+        rec.dchi2     = chi2_cell - chi2_null;
+        timing.n++;
+        return rec;
+    }
 
     // Constrained fit at the cell. Profiled parameters float: seed them where a
     // data fit would look (truth physics, splines at their prior centres), in
@@ -603,7 +679,8 @@ void schedule_pes(const AdaptiveFCConfig &acfg,
                          int nthreads,
                          MultiPROgressBar &progress,
                          int progress_bar_idx,
-                         AdaptiveFCResult &result_out)
+                         AdaptiveFCResult &result_out,
+                         const Eigen::VectorXf *null_phys)
 {
     const int n_cells = (int)cell_truth.size();
     if (n_cells == 0) return;
@@ -710,6 +787,7 @@ void schedule_pes(const AdaptiveFCConfig &acfg,
                 args.truth_phys = cell_truth[(size_t)c].data();
                 args.spec = &spec;
                 args.overlap = overlap_frac ? &*overlap_frac : nullptr;
+                args.null_phys = null_phys ? null_phys->data() : nullptr;
                 args.seed = pe_seed_for(c, i);
                 args.timing = &timing;
 
@@ -736,6 +814,9 @@ void schedule_pes(const AdaptiveFCConfig &acfg,
     result_out.mean_pes_per_cell   = n_cells > 0 ? (float)total_pes.load() / (float)n_cells : 0.0f;
 
     total_timing.log_summary("init-bank");
+    if (null_phys)
+        log<LOG_INFO>(L"%1% || freq-cls bank: 'constrained' above is the fit with physics at the cell, 'free' the fit at the null.")
+            % __func__;
     log<LOG_INFO>(L"%1% || schedule_pes done: cells=%2%, total_pes=%3%, mean=%4%, "
                   L"topped_up=%5%, at_cap=%6%, skipped_below_update_layer=%7%.")
         % __func__ % n_cells % (int64_t)total_pes.load()
@@ -769,7 +850,8 @@ AsimovObs compute_asimov_obs(
     const NuisanceSpec &spec,
     const std::vector<uint64_t> *cell_keys,
     const std::vector<std::vector<float>> *cell_seed_phys,
-    bool snap_to_default)
+    bool snap_to_default,
+    const Eigen::VectorXf *reference_phys)
 {
     AsimovObs obs;
     const int n_cells = (int)cell_x_model.size();
@@ -792,8 +874,33 @@ AsimovObs compute_asimov_obs(
 
     std::uniform_int_distribution<uint32_t> dseed(0, std::numeric_limits<uint32_t>::max());
 
+    // freq-cls: the reference is the fit with physics pinned at the null, not the
+    // global best fit; every cell fit starts from its nuisances.
+    Eigen::VectorXf reference_best;
+    if (reference_phys) {
+        if (profiled) {
+            log<LOG_ERROR>(L"%1% || compute_asimov_obs: a pinned reference cannot be combined with profiled parameters.") % __func__;
+            return obs;
+        }
+        auto metric = make_metric(asimov_data);
+        if (!metric) return obs;
+        Eigen::VectorXf lb((int)nparams), ub((int)nparams), seed = Eigen::VectorXf::Zero((int)nparams);
+        for (size_t j = 0; j < nphys; ++j) lb((int)j) = ub((int)j) = seed((int)j) = (*reference_phys)((int)j);
+        for (size_t j = nphys; j < nparams; ++j) {
+            const size_t si = j - nphys;
+            lb((int)j) = systs.spline_has_restrict[si] ? systs.spline_restrict_lo[si] : systs.spline_lo[si];
+            ub((int)j) = systs.spline_has_restrict[si] ? systs.spline_restrict_hi[si] : systs.spline_hi[si];
+            if (si < (size_t)systs.spline_centers.size()) seed((int)j) = std::min(std::max(systs.spline_centers(si), lb((int)j)), ub((int)j));
+        }
+        std::mt19937 main_rng((*proseed.getThreadSeeds())[0]);
+        auto [chi2_ref, best] = pinned_physics_fit(*metric, lb, ub, fitconfig, dseed(main_rng), {seed});
+        obs.chi2_osc_global = chi2_ref;
+        reference_best = best;
+        log<LOG_INFO>(L"%1% || reference fit (physics at the null): chi2=%2%.") % __func__ % chi2_ref;
+    }
+
     // ---- 1. Global (syst + physics) fit, once. -------------------------------
-    {
+    if (!reference_phys) {
         auto metric = make_metric(asimov_data);
         if (!metric) return obs;
         Eigen::VectorXf lb_osc((int)nparams), ub_osc((int)nparams);
@@ -861,7 +968,14 @@ AsimovObs compute_asimov_obs(
 
             metric->setBounds(lb, ub);
             const auto t0 = std::chrono::steady_clock::now();
-            if (!profiled) {
+            if (reference_phys) {
+                // Every physics parameter is pinned; start from the null fit's nuisances.
+                Eigen::VectorXf seed = reference_best;
+                for (size_t j = 0; j < nphys; ++j) seed((int)j) = lb((int)j);
+                const float chi2_s = pinned_physics_fit(*metric, lb, ub, fitconfig, dseed(thread_rng), {seed}).first;
+                obs.chi2_syst[(size_t)c] = chi2_s;
+                obs.dchi2_obs[(size_t)c] = chi2_s - obs.chi2_osc_global;
+            } else if (!profiled) {
                 PROfitter fitter(ub, lb, fitconfig, dseed(thread_rng));
                 const float chi2_s = fitter.Fit(*metric);
                 obs.chi2_syst[(size_t)c] = chi2_s;
@@ -988,6 +1102,69 @@ std::vector<std::vector<CellVerdict>> classify_against_bank(
         }
     }
     return verdicts;
+}
+
+// --------------------------------------------------------------------
+//  freq-cls classification.
+// --------------------------------------------------------------------
+
+ClsTables build_cls_tables(const PEBank &bank, const BrazilArchive *null_arc)
+{
+    ClsTables T;
+    const size_t n_cells = (size_t)std::max(0, bank.n_cells);
+    T.alt.assign(n_cells, {});
+    T.null.assign(n_cells, {});
+    for (size_t c = 0; c < n_cells && c < bank.cell_pes.size(); ++c) {
+        T.alt[c].reserve(bank.cell_pes[c].size());
+        for (const auto &r : bank.cell_pes[c]) T.alt[c].push_back(r.dchi2);
+        std::sort(T.alt[c].begin(), T.alt[c].end());
+    }
+    if (null_arc) {
+        for (size_t c = 0; c < n_cells; ++c) T.null[c].reserve(null_arc->per_throw_dchi2.size());
+        for (const auto &row : null_arc->per_throw_dchi2)
+            for (size_t c = 0; c < n_cells && c < row.size(); ++c) T.null[c].push_back(row[c]);
+        for (auto &v : T.null) std::sort(v.begin(), v.end());
+    }
+    return T;
+}
+
+ClsValue cls_at(const ClsTables &T, int cell, float dchi2, int min_alt, int min_null)
+{
+    ClsValue v;
+    const auto &alt  = T.alt[(size_t)cell];
+    const auto &null = T.null[(size_t)cell];
+    v.n_alt  = (int)alt.size();
+    v.n_null = (int)null.size();
+    if (alt.empty() || null.empty()) return v;
+    v.decidable = v.n_alt >= min_alt && v.n_null >= min_null;
+
+    // Right-tail p-values: the fraction of toys at least as 4nu-disfavouring as dchi2.
+    const double n1 = (double)alt.size(), n0 = (double)null.size();
+    const double k1 = (double)(alt.end()  - std::lower_bound(alt.begin(),  alt.end(),  dchi2));
+    const double k0 = (double)(null.end() - std::lower_bound(null.begin(), null.end(), dchi2));
+    const double p1 = k1 / n1, p0 = k0 / n0;
+    v.p1 = (float)p1;
+    v.p0 = (float)p0;
+    if (p0 <= 0.0) {
+        // Beyond every null toy: excluded when no alternative toy reaches it either.
+        v.beyond_null = true;
+        v.cls = p1 > 0.0 ? 1.0f : 0.0f;
+        v.cls_err = (float)(1.0 / n1);
+        return v;
+    }
+    const double cls = p1 / p0;
+    // Binomial errors; an empty tail counts as one toy's worth of uncertainty.
+    const double s1 = p1 > 0.0 ? std::sqrt(p1 * (1.0 - p1) / n1) : 1.0 / n1;
+    const double s0 = std::sqrt(p0 * (1.0 - p0) / n0);
+    v.cls = (float)cls;
+    v.cls_err = (float)std::sqrt(std::pow(s1 / p0, 2) + std::pow(cls * s0 / p0, 2));
+    return v;
+}
+
+float cls_contour_field(const ClsValue &v, float cl)
+{
+    if (!v.decidable) return std::numeric_limits<float>::quiet_NaN();
+    return std::log10(std::max(v.cls, 1e-6f)) - std::log10(1.0f - cl);
 }
 
 } // namespace afc

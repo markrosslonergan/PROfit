@@ -20,7 +20,7 @@ AXES="--xvar sinsq2thme --yvar dmsq --xlo 1e-4 --xhi 1 --ylo 1e-2 --yhi 1e2"
 3. Profiles
 4. Surfaces (dense, AMR, comparisons, PROcurve, Wilks Brazil band)
 5. Feldman-Cousins at points (`fc`)
-6. Adaptive FC (`fc-adaptive`), merging, grid production
+6. Adaptive FC (`fc-adaptive`), merging, grid production; 6.2 frequentist CLs (`freq-cls`)
 7. PROjector two-stage fits
 8. Grid submission (`proletariat`)
 9. Special cases: 3+1 profile FC, LBL, template fits, statistical overlap, exposure projections, systematic budgets
@@ -248,6 +248,29 @@ want for a decision (≥ 50 default; e.g. the level-0 total).
 
 Report with the result: version (log header / plot watermark), metric, covariance mode
 and reference, presets, CL, PEs per cell, number of brazil throws, and the commands.
+
+### 6.2 Frequentist CLs exclusion (`freq-cls`, MicroBooNE method)
+
+```bash
+O="-x cfg.xml -t T -n 8 --log cls.log -w 3"
+CLS="freq-cls --xvar sinsq2thme --yvar dmsq --xlo 1e-4 --xhi 1 --ylo 1e-2 --yhi 1e2 --throws 25 --prepass-amr-initial 8 8 --prepass-amr-levels 2"
+PROfit $O -o cls --seed 1 $CLS --mode build-mesh
+PROfit $O -o cls --seed 2 $CLS --mode init-bank --n-pe-min 100 --n-pe-max 2000
+PROfit $O -o cls --seed 3 $CLS --mode null-throws --n-null-throws 500 --n-pe-min 100   # expected band
+PROfit $O -o cls --seed 4 -d data.xml $CLS --mode observed --n-pe-min 100              # observed CLs
+```
+
+- Everything before `observed` is data-independent (pre-unblinding). Pass the bank's
+  `--n-pe-min` to the classifying modes (decidability floor, as fc-adaptive).
+- 3+ physics parameters: `--fix` the non-axis ones (CLs tests fixed points).
+- Read `observed`'s log: cells within 2σ (toy statistics) of CLs = 1 − CL need more bank
+  toys (`init-bank` again / `--update-only-layer`); "beyond every null throw" needs more
+  null throws.
+- Grid: as §6.1 with `merge-bank` for the bank and `merge-null` for null throws (ship the
+  merged `_cls_bank.bin`; it is auto-bundled). Distinct seeds per job.
+- Do not swap in Gaussian CLs (mean ±Δχ²_Asimov, σ = 2√|Δχ²_Asimov|) with the default
+  prediction-scaled covariance: the toys sit off the Asimov value (see the `mean_alt`/
+  `mean_null` columns of `TAG_OUT_cls_observed.txt`), which made MicroBooNE drop it.
 
 ## 7. PROjector
 

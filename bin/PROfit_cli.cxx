@@ -16,7 +16,7 @@ PROpt::PROpt(int argc, char **argv) {
         CLI::Option *chi2_opt = app.add_option("-c, --chi2", chi2,"Which chi2 function to use. Options: CNP (default; stat cov = 3/(1/data + 2/prediction)), neyman (stat cov = diag(data)), pearson (stat cov = diag(prediction)), poisson. Legacy aliases PROchi, PROCNP, Poisson accepted.")->default_str("CNP");
         app.add_option("-d, --data", data_xml, "Load real data from a separate data XML instead of the Asimov/injected fake data. Used by every subcommand; takes precedence over an embedded <data> section.")->default_str("");
         app.add_option("-i, --inject", fake_data_osc_params, "Physics parameters to inject as fake-data true signal. Example: dmsq 3 sinsq2thmm 0.25")->expected(-1);
-        app.add_option("--inject-data", inject_data_osc_params, "Physics parameters to inject into real data by reweighting it with the data config's own <model> (a <model> inside <data>, or <data inherit_model=\"true\">). Requires real data (-d/--data or an embedded <data> section) and cannot be used with fc or fc-adaptive. Example: dmsq 3 sinsq2thmm 0.25")->expected(-1);
+        app.add_option("--inject-data", inject_data_osc_params, "Physics parameters to inject into real data by reweighting it with the data config's own <model> (a <model> inside <data>, or <data inherit_model=\"true\">). Requires real data (-d/--data or an embedded <data> section) and cannot be used with fc, fc-adaptive or freq-cls. Example: dmsq 3 sinsq2thmm 0.25")->expected(-1);
         app.add_option("--inject-cv", cv_osc_params, "Physics parameters to inject as CV. Example: dmsq 3 sinsq2thmm 0.25")->expected(-1);
         app.add_option("--fix", fixed_params, "Fix Certain Physics or Systematics parameters. Fixed to CV.");
         app.add_option("-s, --seed", global_seed, "A global seed for PROseed rng. Default to -1 for hardware rng seed.")->default_val(-1);
@@ -259,6 +259,16 @@ PROpt::PROpt(int argc, char **argv) {
             "print-bank, asimov, brazil, merge-mesh, merge-bank, merge-brazil, brazil-cleanup, "
             "print-mesh. Each mode reads/writes <output_tag>-prefixed artifacts. "
             "Typical workflow: build-mesh -> init-bank -> print-bank / asimov -> brazil.");
+        cls_command = app.add_subcommand("freq-cls",
+            "Frequentist CLs (the MicroBooNE method) on the fc-adaptive mesh and toy machinery. Every hypothesis "
+            "is a fixed physics point: the statistic is Delta chi^2 = chi^2(cell) - chi^2(null), nuisances fitted "
+            "in both, and CLs = p1/p0 with p1 = P(Delta chi^2 >= observed | cell true) from toys at each cell "
+            "(init-bank) and p0 = P(Delta chi^2 >= observed | null true) from toys at the null (null-throws). A "
+            "cell is excluded at CL when CLs <= 1 - CL. The null throws are also the expected-sensitivity band. "
+            "Sub-modes (--mode): build-mesh, init-bank, null-throws, observed, print-bank, merge-mesh, merge-bank, "
+            "merge-null, band-cleanup, print-mesh. Typical workflow: build-mesh -> init-bank -> null-throws -> "
+            "observed. The mesh (<tag>_<out>_mesh.bin) is shared with fc-adaptive; the CLs bank and null throws are "
+            "<tag>_<out>_cls_bank.bin and <tag>_<out>_cls_null.bin. Non-axis physics parameters must be --fix'd.");
         afc_command->add_option("--mode", afc_mode_str,
             "Pipeline mode: build-mesh, init-bank, print-bank, asimov, brazil, merge-mesh, merge-bank, "
             "merge-brazil, brazil-cleanup, print-mesh (anything else is refused). "
@@ -278,36 +288,87 @@ PROpt::PROpt(int argc, char **argv) {
             ->default_str("init-bank")
             ->check(CLI::IsMember({"build-mesh", "init-bank", "print-bank", "asimov", "brazil",
                                    "merge-mesh", "merge-bank", "merge-brazil", "brazil-cleanup", "print-mesh"}));
-        afc_command->add_option("--merge-input", afc_merge_inputs,
-            "Input artifact filenames for merge-mesh / merge-bank / merge-brazil "
-            "(repeatable; glob patterns like 'run*_mesh.bin' are expanded). Output "
-            "goes to the normal <output_tag>-prefixed artifacts.")->expected(-1);
-        afc_command->add_option("--cleanup-quantiles", afc_cleanup_quantiles,
-            "brazil-cleanup: inclusion-fraction quantile levels whose contour "
-            "crossings get finest refinement (default 0.025 0.975 = the Brazil "
-            "+-2sigma band edges).")->expected(-1);
-        afc_command->add_option("--cleanup-halo", afc_cleanup_halo,
-            "brazil-cleanup: dilate the flagged contour path by this many finest "
-            "bins so the mesh brackets the curve on both sides.")->default_val(1);
-        afc_command->add_option("--throws", afc_n_throws,
-            "Number of Wilks pre-pass throws (each produces one AMR mesh).")->default_val(200);
-        afc_command->add_option("--prepass-amr-initial", afc_prepass_initial,
-            "AMR coarsest grid size (one or two ints; default 10 10).")->expected(0, 2);
-        afc_command->add_option("--prepass-amr-levels", afc_prepass_levels,
-            "AMR refinement depth for the Wilks pre-pass.")->default_val(3);
-        afc_command->add_option("--prepass-delta-widen", afc_prepass_delta,
-            "AMR straddle-band widening (chi^2 units). Default 0.05: with per-throw global-fit "
-            "warm-starts, only cells whose corner range strictly brackets the contour need refinement; "
-            "the small non-zero default just absorbs floating-point edge cases. Bump if you want a "
-            "visual halo of refined cells around the contour polyline.")->default_val(0.05f);
+        cls_command->add_option("--mode", cls_mode_str,
+            "Pipeline mode. build-mesh: Wilks prepass thrown at the null -> <tag>_mesh.bin (the same mesh file "
+            "fc-adaptive uses). init-bank: --n-pe-min toys at every cell (4nu true), each fitted with physics at the "
+            "cell and at the null -> <tag>_cls_bank.bin. null-throws: --n-null-throws toys at the null, each fitted at "
+            "the null and at every cell -> appended to <tag>_cls_null.bin; writes the expected band "
+            "<tag>_cls_band.pdf/.root. observed: the data's statistic at every cell against both -> CLs map, "
+            "contours, band with the observed exclusion (<tag>_cls_band_observed.pdf), per-cell distributions and "
+            "<tag>_cls_observed.root / .txt. print-bank: summary PDFs of <tag>_cls_bank.bin. merge-mesh / merge-bank / "
+            "merge-null: union-merge --merge-input meshes / banks / null archives from separate (grid) runs. "
+            "band-cleanup: mesh densified at the band's +-2sigma contours -> <tag>_cleanup_mesh.bin. "
+            "print-mesh: plot mesh files.")
+            ->default_str("init-bank")
+            ->check(CLI::IsMember({"build-mesh", "init-bank", "null-throws", "observed", "print-bank",
+                                   "merge-mesh", "merge-bank", "merge-null", "band-cleanup", "print-mesh"}));
+        // Mesh, bank, axis and merge options common to both subcommands.
+        auto add_adaptive_options = [this](CLI::App *cmd, bool cls) {
+            cmd->add_option("--merge-input", afc_merge_inputs,
+                cls ? "Input artifact filenames for merge-mesh / merge-bank / merge-null "
+                      "(repeatable; glob patterns like 'run*_cls_null.bin' are expanded). Output "
+                      "goes to the normal <output_tag>-prefixed artifacts."
+                    : "Input artifact filenames for merge-mesh / merge-bank / merge-brazil "
+                      "(repeatable; glob patterns like 'run*_mesh.bin' are expanded). Output "
+                      "goes to the normal <output_tag>-prefixed artifacts.")->expected(-1);
+            cmd->add_option("--cleanup-quantiles", afc_cleanup_quantiles,
+                std::string(cls ? "band-cleanup" : "brazil-cleanup") + ": inclusion-fraction quantile levels whose contour "
+                "crossings get finest refinement (default 0.025 0.975 = the Brazil "
+                "+-2sigma band edges).")->expected(-1);
+            cmd->add_option("--cleanup-halo", afc_cleanup_halo,
+                std::string(cls ? "band-cleanup" : "brazil-cleanup") + ": dilate the flagged contour path by this many finest "
+                "bins so the mesh brackets the curve on both sides.")->default_val(1);
+            cmd->add_option("--throws", afc_n_throws,
+                "Number of Wilks pre-pass throws (each produces one AMR mesh).")->default_val(200);
+            cmd->add_option("--prepass-amr-initial", afc_prepass_initial,
+                "AMR coarsest grid size (one or two ints; default 10 10).")->expected(0, 2);
+            cmd->add_option("--prepass-amr-levels", afc_prepass_levels,
+                "AMR refinement depth for the Wilks pre-pass.")->default_val(3);
+            cmd->add_option("--prepass-delta-widen", afc_prepass_delta,
+                "AMR straddle-band widening (chi^2 units). Default 0.05: with per-throw global-fit "
+                "warm-starts, only cells whose corner range strictly brackets the contour need refinement; "
+                "the small non-zero default just absorbs floating-point edge cases. Bump if you want a "
+                "visual halo of refined cells around the contour polyline.")->default_val(0.05f);
+            cmd->add_option("--p-thresh", afc_p_thresh,
+                "Refine cell in meta-mesh if fraction of throws refining it >= p_thresh.")->default_val(0.05f);
+            cmd->add_option("--baseline-level", afc_baseline_level,
+                "Levels strictly below baseline-level are always kept in the meta-mesh.")->default_val(2);
+            cmd->add_flag("--stat-only-throws", afc_stat_only_throws,
+                "Use only statistical throws (no systematic throws).");
+            cmd->add_option("--xvar", afc_xvar, "Name of x-axis variable.")->default_str("sinsq2thmm");
+            cmd->add_option("--yvar", afc_yvar, "Name of y-axis variable.")->default_str("dmsq");
+            cmd->add_option("--xlo", afc_xlo, "Lower x-axis limit.")->default_val(1e-4f);
+            cmd->add_option("--xhi", afc_xhi, "Upper x-axis limit.")->default_val(1.0f);
+            cmd->add_option("--ylo", afc_ylo, "Lower y-axis limit.")->default_val(1e-2f);
+            cmd->add_option("--yhi", afc_yhi, "Upper y-axis limit.")->default_val(1e2f);
+            cmd->add_flag("--logx,!--linx", afc_logx, "x-axis log/linear (default log).");
+            cmd->add_flag("--logy,!--liny", afc_logy, "y-axis log/linear (default log).");
+            // PE-bank generation knobs (used by --mode init-bank; consumed by asimov/classify too).
+            cmd->add_option("--n-pe-min", afc_n_pe_min,
+                "PEs ADDED to each cell on this run, at level == update-layer. Doubles per deeper level: "
+                "--n-pe-min 50 adds 50/100/200/400 to L=0/1/2/3 cells. Re-running adds another batch on top.");
+            cmd->add_option("--n-pe-max", afc_n_pe_max,
+                "Hard total-per-cell cap. No cell ever exceeds this PE count, even across repeated init-bank runs.");
+            cmd->add_option("--update-layer", afc_update_layer,
+                "Only add to cells at AMR level >= update-layer (default 0 = all). Layer L gets n-pe-min PEs added, "
+                "deeper layers double. Cells below update-layer keep whatever PEs they already have, untouched.");
+            cmd->add_option("--update-only-layer", afc_only_layer,
+                "Only add to cells at AMR level == update-only-layer (no doubling, no other layers). "
+                "Default -1 = disabled. Overrides --update-layer when >= 0. "
+                "Example: --update-only-layer 2 --n-pe-min 100 adds exactly 100 PEs to L=2 cells, nothing to L=0/1/3.");
+            cmd->add_option("--flag", afc_flag,
+                cls ? "Draw the band PDFs (null-throws, merge-null, observed) styled after a national flag. "
+                      "america: +-1sigma blue with white stars, +-2sigma red/white horizontal stripes. "
+                      "ireland: alternating green/off-white/orange/off-white vertical stripes (+-2sigma paler)."
+                    : "Draw the --mode brazil band PDF styled after a national flag (same <tag>_brazil.bin archive). "
+                      "america: +-1sigma blue with white stars, +-2sigma red/white horizontal stripes. "
+                      "ireland: alternating green/off-white/orange/off-white vertical stripes (+-2sigma paler).")
+                ->check(CLI::IsMember({"america", "ireland"}));
+        };
+        add_adaptive_options(afc_command, false);
+        add_adaptive_options(cls_command, true);
         afc_command->add_option("--prepass-contour-levels", afc_prepass_contour_levels,
             "Wilks Delta-chi^2 targets per CL (default 2.30 5.99 for 1sigma, 2sigma at 2 dof).");
-        afc_command->add_option("--p-thresh", afc_p_thresh,
-            "Refine cell in meta-mesh if fraction of throws refining it >= p_thresh.")->default_val(0.05f);
-        afc_command->add_option("--baseline-level", afc_baseline_level,
-            "Levels strictly below baseline-level are always kept in the meta-mesh.")->default_val(2);
-        afc_command->add_flag("--stat-only-throws", afc_stat_only_throws,
-            "Use only statistical throws (no systematic throws).");
         afc_command->add_option("--profile-params", afc_profile_params,
             "Non-axis physics parameters to profile (NOvA profile construction): they float in every "
             "constrained fit, and init-bank throws each cell's toys at their conditional best fit to the "
@@ -317,40 +378,28 @@ PROpt::PROpt(int argc, char **argv) {
             "Physics parameters that are not axes: reproduce pre-v3.1 banks, which pin them at the "
             "model default in the bank/asimov fits while the Wilks prepass profiles them. Without "
             "this flag every non-axis physics parameter must be --fix'd.");
-        afc_command->add_option("--xvar", afc_xvar, "Name of x-axis variable.")->default_str("sinsq2thmm");
-        afc_command->add_option("--yvar", afc_yvar, "Name of y-axis variable.")->default_str("dmsq");
-        afc_command->add_option("--xlo", afc_xlo, "Lower x-axis limit.")->default_val(1e-4f);
-        afc_command->add_option("--xhi", afc_xhi, "Upper x-axis limit.")->default_val(1.0f);
-        afc_command->add_option("--ylo", afc_ylo, "Lower y-axis limit.")->default_val(1e-2f);
-        afc_command->add_option("--yhi", afc_yhi, "Upper y-axis limit.")->default_val(1e2f);
-        afc_command->add_flag("--logx,!--linx", afc_logx, "x-axis log/linear (default log).");
-        afc_command->add_flag("--logy,!--liny", afc_logy, "y-axis log/linear (default log).");
-        // PE-bank generation knobs (used by --mode init-bank; consumed by asimov/classify too).
         afc_command->add_option("--cl", afc_cl_targets, "Target CLs (one or more).");
-        afc_command->add_option("--n-pe-min", afc_n_pe_min,
-            "PEs ADDED to each cell on this run, at level == update-layer. Doubles per deeper level: "
-            "--n-pe-min 50 adds 50/100/200/400 to L=0/1/2/3 cells. Re-running adds another batch on top.");
-        afc_command->add_option("--n-pe-max", afc_n_pe_max,
-            "Hard total-per-cell cap. No cell ever exceeds this PE count, even across repeated init-bank runs.");
-        afc_command->add_option("--update-layer", afc_update_layer,
-            "Only add to cells at AMR level >= update-layer (default 0 = all). Layer L gets n-pe-min PEs added, "
-            "deeper layers double. Cells below update-layer keep whatever PEs they already have, untouched.");
-        afc_command->add_option("--update-only-layer", afc_only_layer,
-            "Only add to cells at AMR level == update-only-layer (no doubling, no other layers). "
-            "Default -1 = disabled. Overrides --update-layer when >= 0. "
-            "Example: --update-only-layer 2 --n-pe-min 100 adds exactly 100 PEs to L=2 cells, nothing to L=0/1/3.");
         afc_command->add_option("--wilson-eps", afc_wilson_eps,
             "Reserved for a future classification mode: no current mode uses it (init-bank only echoes it in its log).");
         afc_command->add_option("--n-brazil-throws", afc_n_brazil_throws,
             "Number of pseudo-experiment throws for --mode brazil. Each throw is one FC-style realisation "
             "(syst+stat) classified against the bank. Aggregated into per-cell inclusion fractions and "
             "median +/- 1sigma / +/- 2sigma Brazil-band contours.");
-        afc_command->add_option("--flag", afc_flag,
-            "Draw the --mode brazil band PDF styled after a national flag (same <tag>_brazil.bin archive). "
-            "america: +-1sigma blue with white stars, +-2sigma red/white horizontal stripes. "
-            "ireland: alternating green/off-white/orange/off-white vertical stripes (+-2sigma paler).")
-            ->check(CLI::IsMember({"america", "ireland"}));
         afc_command->add_option("--roi-band", afc_roi_band, "Reserved for a future classification mode: currently has no effect.");
+        cls_command->add_option("--prepass-contour-levels", cls_prepass_contour_levels,
+            "build-mesh: Wilks Delta-chi^2 levels the prepass refines around (default 3 6 15). The prepass measures "
+            "Delta chi^2 from each throw's global minimum, about 2 below the null on a 3nu throw, so these bracket the "
+            "Gaussian-CLs band edges and median (Delta chi^2 from the null ~ 1.1, 3.8, 13.4). The mesh only steers "
+            "where toys go; band-cleanup refines at the band the toys actually give.")->expected(1, -1);
+        cls_command->add_option("--cl", cls_cl_targets,
+            "Confidence levels as fractions (default 0.95): a cell is excluded at CL when CLs <= 1 - CL.")->expected(1, -1);
+        cls_command->add_option("--n-null-throws", cls_n_null_throws,
+            "null-throws: number of toys thrown at the null this run (appended to <tag>_cls_null.bin). Each costs one "
+            "fit at the null plus one per cell. They give p0 for every cell and the expected band; a few hundred at "
+            "least.")->default_val(200)->check(CLI::PositiveNumber);
+        cls_command->add_option("--null", cls_null_point,
+            "Null (3-flavour) hypothesis as name value pairs, physics in physical units. Unlisted parameters sit at "
+            "the model default (no oscillation for the SBL models). Must be the same in every stage.")->expected(-1);
 
         //PROglobal
         global_command = app.add_subcommand("global", "Just do a single global fit.");
@@ -395,7 +444,7 @@ PROpt::PROpt(int argc, char **argv) {
         proletariat_command->add_option("--memory", grid_opts.memory_mb, "Requested memory in MB.")->default_val(4000);
         proletariat_command->add_option("--disk", grid_opts.disk_mb, "Requested scratch disk in MB.")->default_val(10000);
         proletariat_command->add_option("--input", grid_opts.extra_inputs,
-            "Extra file(s) to bundle into the tarball (repeatable). A missing file is a hard error. The XML and any <tag>_prop.bin/_syst.bin/_data.bin/_overlap_mc.bin/_overlap_data.bin and <tag>_<output>_mesh.bin/_bank.bin in the current directory are bundled automatically.");
+            "Extra file(s) to bundle into the tarball (repeatable). A missing file is a hard error. The XML and any <tag>_prop.bin/_syst.bin/_data.bin/_overlap_mc.bin/_overlap_data.bin and <tag>_<output>_mesh.bin/_bank.bin/_cls_bank.bin in the current directory are bundled automatically.");
         proletariat_command->add_flag("--dry-run", grid_opts.dry_run,
             "Stage and build the tarball, print the exact jobsub_submit command, do not submit.");
         proletariat_command->add_option("--backend", grid_backend_str, "Scheduler backend: jobsub or slurm (slurm not yet implemented).")->default_str("jobsub");
@@ -419,6 +468,7 @@ PROpt::PROpt(int argc, char **argv) {
         global_command->configurable(true);
         profc_command->configurable(true);
         afc_command->configurable(true);
+        cls_command->configurable(true);
         proplot_command->configurable(true);
         mcmc_command->configurable(true);
         bench_command->configurable(true);
@@ -472,8 +522,8 @@ PROpt::PROpt(int argc, char **argv) {
 
         // FC throws its toys around the -i/--inject truth point; data reweighted by
         // --inject-data is not that ensemble, so the two cannot be combined.
-        if(!inject_data_osc_params.empty() && (*profc_command || *afc_command)) {
-            log<LOG_ERROR>(L"%1% || --inject-data cannot be used with the Feldman-Cousins subcommands (%2%). Terminating.") % __func__ % (*profc_command ? "fc" : "fc-adaptive");
+        if(!inject_data_osc_params.empty() && (*profc_command || *afc_command || *cls_command)) {
+            log<LOG_ERROR>(L"%1% || --inject-data cannot be used with the toy-based subcommands (%2%). Terminating.") % __func__ % (*profc_command ? "fc" : *afc_command ? "fc-adaptive" : "freq-cls");
             exit(1);
         }
 

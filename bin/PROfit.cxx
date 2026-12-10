@@ -235,6 +235,9 @@ int main(int argc, char* argv[])
     if(*options.afc_command) {
         run_afc(config, prop, *metric, data, fakeDataParams, fitConfig, scanFitConfig, options, myseed);
     }
+    if(*options.cls_command) {
+        run_cls(config, prop, *metric, data, fakeDataParams, fitConfig, scanFitConfig, options, myseed);
+    }
     if(*options.mcmc_command) {
         run_mcmc(config, *metric, global_lb, global_ub, fitConfig, options, myseed);
     }

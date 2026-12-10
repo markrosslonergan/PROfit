@@ -259,6 +259,14 @@ struct PROpt {
     std::vector<std::string> afc_merge_inputs;
     std::vector<float> afc_cleanup_quantiles = {0.025f, 0.975f};
     int afc_cleanup_halo = 1;
+
+    // freq-cls (frequentist CLs on the fc-adaptive machinery); the shared mesh/bank
+    // options are the afc_* members above.
+    std::string cls_mode_str = "init-bank";
+    std::vector<float> cls_cl_targets = {0.95f};
+    int   cls_n_null_throws = 200;
+    std::vector<float> cls_prepass_contour_levels = {3.0f, 6.0f, 15.0f};
+    std::map<std::string, float> cls_null_point;
     bool hmc = false;
 
     std::string gradient_mode_str = "";
@@ -279,7 +287,7 @@ struct PROpt {
 
     CLI::App app{"PROfit: a PROfessional, PROductive fitting and oscillation framework. Together let's minimize PROfit!"}; 
     CLI::App *process_command, *surface_command, *proplot_command, *global_command, *profile_command, *profc_command, 
-             *mcmc_command, *protest_command, *bench_command, *proletariat_command, *afc_command;
+             *mcmc_command, *protest_command, *bench_command, *proletariat_command, *afc_command, *cls_command;
     CLI::Option *xlim_opt, *ylim_opt;
 
 
@@ -321,6 +329,7 @@ void run_profile(float &global_fit_chi2, Eigen::VectorXf &global_fit_result, con
 void run_surface(float &global_fit_chi2, Eigen::VectorXf &global_fit_result, const PROconfig &config, const PROpeller &prop, PROmetric &metric, const PROdata &data, const Eigen::VectorXf &CVParams, const Eigen::VectorXf &fakeDataParams, const Eigen::VectorXf &lb, const Eigen::VectorXf &ub, const std::vector<int> &fixed, PROfitterConfig &fitConfig, PROfitterConfig &scanFitConfig, PROpt &options, PROseed &myseed);
 void run_fc(const PROconfig &config, const PROpeller &prop, PROmetric &metric, const PROdata &data, const Eigen::VectorXf &CVParams, const Eigen::VectorXf &fakeDataParams, const Eigen::VectorXf &lb, const Eigen::VectorXf &ub, const std::vector<int> &fixed, const PROfitterConfig &fitConfig, const PROfitterConfig &scanFitConfig, const PROpt &options, PROseed &myseed);
 void run_afc(const PROconfig &config, const PROpeller &prop, PROmetric &metric, const PROdata &data, const Eigen::VectorXf &fakeDataParams, const PROfitterConfig &fitConfig, const PROfitterConfig &scanFitConfig, const PROpt &options, PROseed &myseed);
+void run_cls(const PROconfig &config, const PROpeller &prop, PROmetric &metric, const PROdata &data, const Eigen::VectorXf &fakeDataParams, const PROfitterConfig &fitConfig, const PROfitterConfig &scanFitConfig, const PROpt &options, PROseed &myseed);
 void run_mcmc(const PROconfig &config, PROmetric &metric, const Eigen::VectorXf &lb, const Eigen::VectorXf &ub, const PROfitterConfig fitConfig, const PROpt &options, PROseed &myseed);
 void run_bench(const PROconfig &config, const PROpeller &prop, PROmetric &metric, const PROdata &data, const Eigen::VectorXf &fakeDataParams, const PROfitterConfig &fitConfig, const PROpt &options);
 void run_test(const PROconfig &config, const PROpeller &prop, PROmetric &metric, const PROdata &data, const Eigen::VectorXf &CVParams);

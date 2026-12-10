@@ -29,6 +29,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <memory>
@@ -63,6 +64,45 @@ static std::optional<size_t> resolve_axis_index(const std::string &name, bool ex
     log<LOG_WARNING>(L"%1% || resolve_axis_index: axis variable '%2%' not found; falling back to %3%.")
         % __func__ % name.c_str() % fallback;
     return fallback;
+}
+
+// What a freq-cls bank's toys depend on beyond the config, model, metric and
+// --shapeonly recorded separately: the null point, every pinned physics value,
+// the axes, binned vs event-by-event, the covariance options, and the systematics
+// actually in the fit (--syst-list / --exclude-systs / --projector change them).
+static uint64_t cls_setup_fingerprint(const Eigen::VectorXf &null_phys,
+                                      const Eigen::VectorXf &pin_val,
+                                      size_t xaxis_idx, size_t yaxis_idx,
+                                      bool binned,
+                                      const PROconfig::CovarianceOptions &cov,
+                                      const PROsyst &systs,
+                                      const std::string &mcstat_name)
+{
+    std::vector<float> buf;
+    buf.push_back((float)null_phys.size());
+    buf.insert(buf.end(), null_phys.data(), null_phys.data() + null_phys.size());
+    buf.insert(buf.end(), pin_val.data(), pin_val.data() + pin_val.size());
+    buf.push_back((float)xaxis_idx);
+    buf.push_back((float)yaxis_idx);
+    buf.push_back(binned ? 1.0f : 0.0f);
+    buf.push_back(cov.fixed() ? 1.0f : 0.0f);
+    buf.push_back(cov.lndet ? 1.0f : 0.0f);
+    buf.insert(buf.end(), cov.reference.begin(), cov.reference.end());
+    buf.insert(buf.end(), systs.spline_priors.data(), systs.spline_priors.data() + systs.spline_priors.size());
+    buf.insert(buf.end(), systs.spline_centers.data(), systs.spline_centers.data() + systs.spline_centers.size());
+    if (systs.has_external_prior_cov)
+        buf.insert(buf.end(), systs.external_prior_cov.data(), systs.external_prior_cov.data() + systs.external_prior_cov.size());
+    uint64_t h[2] = {0, 0};
+    MurmurHash3_x64_128(buf.data(), (int)(buf.size() * sizeof(float)), 0xC15u, h);
+    // Names, not covariance values: spline_to_covariance matrices come from random throws.
+    std::string names;
+    for (const auto &n : systs.spline_names) names += n + '\n';
+    names += "|covariance|";
+    for (const auto &n : systs.covar_names) names += n + '\n';
+    names += systs.HasSyst(mcstat_name) ? "|mcstat" : "|no-mcstat";
+    uint64_t hn[2] = {0, 0};
+    MurmurHash3_x64_128(names.data(), (int)names.size(), 0xC15u, hn);
+    return h[0] ^ h[1] ^ (hn[0] * 0x9E3779B97F4A7C15ULL) ^ hn[1];
 }
 
 // ====================================================================
@@ -222,6 +262,71 @@ static BrazilAggregation aggregate_brazil_throws(
     return agg;
 }
 
+// freq-cls counterpart of aggregate_brazil_throws: every archived null throw is
+// classified with CLs = p1/p0 at its own statistic, p1 from the cell's bank and p0
+// from the whole null archive, so the inclusion fraction of a cell is the fraction
+// of 3nu experiments that do NOT exclude it. There is no closed-contour filter:
+// CLs never excludes where the experiment has no sensitivity.
+static BrazilAggregation aggregate_cls_throws(
+    const PEBank &bank,
+    const BrazilArchive &arc,
+    const std::vector<float> &cl_targets,
+    int min_alt,
+    int min_null,
+    int nthreads)
+{
+    const int n_total = (int)arc.per_throw_dchi2.size();
+    const int n_cells = bank.n_cells;
+    const int n_cl    = (int)cl_targets.size();
+
+    BrazilAggregation agg;
+    agg.per_throw_verdicts.assign(
+        (size_t)n_total,
+        std::vector<std::vector<uint8_t>>((size_t)n_cl, std::vector<uint8_t>((size_t)n_cells, 0)));
+    const ClsTables tables = build_cls_tables(bank, &arc);
+    std::vector<uint8_t> decidable((size_t)n_cells, 0);
+    for (int c = 0; c < n_cells; ++c)
+        decidable[(size_t)c] = (int)tables.alt[(size_t)c].size() >= min_alt
+                            && (int)tables.null[(size_t)c].size() >= min_null;
+
+    std::atomic<int> next_throw{0};
+    auto worker = [&]() {
+        while (true) {
+            const int t = next_throw.fetch_add(1);
+            if (t >= n_total) break;
+            const auto &dchi2 = arc.per_throw_dchi2[(size_t)t];
+            for (int c = 0; c < n_cells; ++c) {
+                if (!decidable[(size_t)c]) continue;
+                const ClsValue v = cls_at(tables, c, dchi2[(size_t)c], min_alt, min_null);
+                for (int k = 0; k < n_cl; ++k)
+                    agg.per_throw_verdicts[(size_t)t][(size_t)k][(size_t)c] = v.cls > 1.0f - cl_targets[(size_t)k] ? 1 : 0;
+            }
+        }
+    };
+    const int n_workers = std::max(1, std::min(nthreads, n_total));
+    std::vector<std::thread> pool;
+    for (int i = 0; i < n_workers; ++i) pool.emplace_back(worker);
+    for (auto &th : pool) th.join();
+
+    agg.throw_kept.assign((size_t)n_cl, std::vector<uint8_t>((size_t)n_total, 1));
+    agg.n_kept_per_cl.assign((size_t)n_cl, n_total);
+    agg.n_dropped_per_cl.assign((size_t)n_cl, 0);
+    agg.inclusion_frac.assign((size_t)n_cl, std::vector<float>((size_t)n_cells, kUndecidedSentinel));
+    const int n_undecidable = n_cells - (int)std::count(decidable.begin(), decidable.end(), (uint8_t)1);
+    for (int k = 0; k < n_cl; ++k) {
+        for (int c = 0; c < n_cells; ++c) {
+            if (!decidable[(size_t)c] || n_total == 0) continue;
+            int n_in = 0;
+            for (int t = 0; t < n_total; ++t) n_in += agg.per_throw_verdicts[(size_t)t][(size_t)k][(size_t)c];
+            agg.inclusion_frac[(size_t)k][(size_t)c] = (float)n_in / (float)n_total;
+        }
+    }
+    log<LOG_INFO>(L"%1% || freq-cls band: %2% null throws, %3% / %4% cells undecidable (fewer than %5% bank toys "
+                  L"or %6% null throws).")
+        % __func__ % n_total % n_undecidable % n_cells % min_alt % min_null;
+    return agg;
+}
+
 // Band PDF + ROOT artifacts from an aggregated (bank, archive) pair —
 // the shared output tail of --mode brazil and --mode merge-brazil.
 static void emit_brazil_outputs(
@@ -234,8 +339,9 @@ static void emit_brazil_outputs(
     size_t xaxis_idx, size_t yaxis_idx,
     const Eigen::VectorXf &fakeDataParams)
 {
-    const std::string brazil_pdf  = acfg.output_tag + "_brazil_band.pdf";
-    const std::string brazil_root = acfg.output_tag + "_brazil.root";
+    const bool cls = acfg.statistic == AFCStatistic::CLs;
+    const std::string brazil_pdf  = acfg.output_tag + (cls ? "_cls_band.pdf" : "_brazil_band.pdf");
+    const std::string brazil_root = acfg.output_tag + (cls ? "_cls_band.root" : "_brazil.root");
     const bool xlog_axis = (xaxis_idx < model.is_log10.size()) ? model.is_log10[xaxis_idx] : acfg.logx;
     const bool ylog_axis = (yaxis_idx < model.is_log10.size()) ? model.is_log10[yaxis_idx] : acfg.logy;
     const std::string xlabel = xaxis_idx < model.nparams
@@ -249,13 +355,14 @@ static void emit_brazil_outputs(
         ? std::pow(10.0f, fakeDataParams((int)yaxis_idx))
         : fakeDataParams((int)yaxis_idx);
 
+    // A CLs band is the expectation under the null: there is no injected truth to mark.
     plot_brazil_band_pdf(bank, agg.inclusion_frac, acfg.cl_targets, brazil_pdf, bank_in,
                           xlabel, ylabel, acfg.logx, acfg.logy,
                           xlog_axis, ylog_axis,
-                          /*draw_truth_marker=*/ true,
+                          /*draw_truth_marker=*/ !cls,
                           truth_x_phys, truth_y_phys,
                           agg.n_kept_per_cl, agg.n_dropped_per_cl,
-                          acfg.band_flag);
+                          acfg.band_flag, nullptr, cls);
 
     save_brazil_root(bank, agg.per_throw_verdicts, arc.per_throw_dchi2,
                       arc.per_throw_global_chi2, agg.inclusion_frac, agg.throw_kept,
@@ -344,6 +451,61 @@ AdaptiveFCResult run_adaptive_fc(
     }
     // Toys thrown with the MC statistical overlap are a different distribution (any truth source).
     if (prop.overlap) run_manifest.overlap_fp = OverlapFingerprint(*prop.overlap);
+
+    // freq-cls: every hypothesis is a fixed physics point, H1 = (cell, pinned
+    // physics) and H0 = the null. Artifacts get their own file names, so one -o
+    // can hold an FC and a CLs construction on the same mesh.
+    const bool cls = acfg.statistic == AFCStatistic::CLs;
+    Eigen::VectorXf null_phys = model->default_val;
+    if (cls) {
+        if (!profile_idx.empty() || acfg.legacy_nuisance_pin) {
+            log<LOG_ERROR>(L"%1% || freq-cls tests fixed physics points: --profile-params / --legacy-nuisance-pin do not apply. "
+                           L"--fix every physics parameter that is not an axis.") % __func__;
+            res.ok = false;
+            return res;
+        }
+        for (const auto &[name, value] : acfg.cls_null_point) {
+            const auto idx = ResolveParamIndex(name, *model, systs, config);
+            if (!idx || *idx >= model->nparams) {
+                log<LOG_ERROR>(L"%1% || --null: '%2%' is not a physics parameter of %3%.")
+                    % __func__ % name.c_str() % config.m_model_tag.c_str();
+                res.ok = false;
+                return res;
+            }
+            if (model->is_log10[*idx] && !(value > 0.0f)) {
+                log<LOG_ERROR>(L"%1% || --null: %2% is fitted in log10 and needs a positive value; leave it out to use "
+                               L"the model default (%3%).")
+                    % __func__ % name.c_str() % std::pow(10.0f, model->default_val(*idx));
+                res.ok = false;
+                return res;
+            }
+            null_phys(*idx) = model->is_log10[*idx] ? std::log10(value) : value;
+        }
+        std::string null_desc;
+        for (size_t i = 0; i < model->nparams; ++i) {
+            char val[32];
+            std::snprintf(val, sizeof(val), "%.4g", model->is_log10[i] ? std::pow(10.0f, null_phys(i)) : null_phys(i));
+            null_desc += (i ? ", " : "") + model->param_names[i] + " = " + val;
+        }
+        log<LOG_INFO>(L"%1% || freq-cls null hypothesis (physical units): %2%.") % __func__ % null_desc.c_str();
+        run_manifest.statistic   = (uint8_t)AFCStatistic::CLs;
+        run_manifest.config_hash = config.hash;
+        run_manifest.model_tag   = config.m_model_tag;
+        run_manifest.chi2        = acfg.chi2;
+        run_manifest.shape_only  = acfg.shape_only ? 1 : 0;
+        run_manifest.setup_fp    = cls_setup_fingerprint(null_phys, spec.pin_val, xaxis_idx, yaxis_idx,
+                                                         acfg.binned, config.m_covariance_options, systs,
+                                                         config.m_mcstat_systname);
+    }
+    // Toy truth of the CLs null throws: the null physics, splines as for the data.
+    Eigen::VectorXf null_params = fakeDataParams;
+    if (null_params.size() >= (Eigen::Index)model->nparams) null_params.head(model->nparams) = null_phys;
+    const std::string bank_file   = acfg.output_tag + (cls ? "_cls_bank.bin"  : "_bank.bin");
+    const std::string throws_file = acfg.output_tag + (cls ? "_cls_null.bin"  : "_brazil.bin");
+    const std::string band_root   = acfg.output_tag + (cls ? "_cls_band.root" : "_brazil.root");
+    const std::string bank_stem   = acfg.output_tag + (cls ? "_cls_bank"      : "_bank");
+    const char *throws_mode = cls ? "null-throws" : "brazil";
+    const int min_null = 10;
     auto profiled_columns = [&](const ProfileManifest &m) {
         std::vector<std::tuple<std::string, int, bool>> cols;
         for (int i : m.profile_idx)
@@ -369,6 +531,13 @@ AdaptiveFCResult run_adaptive_fc(
         for (size_t i = 0; i < model->nparams; ++i)
             if (i != xaxis_idx && i != yaxis_idx && model->lb(i) < model->ub(i) && !spec.free_mask[i])
                 loose += (loose.empty() ? "" : ", ") + model->param_names[i];
+        if (cls && !loose.empty()) {
+            log<LOG_ERROR>(L"%1% || physics parameter(s) %2% are neither axes nor fixed. Every freq-cls hypothesis is a "
+                           L"fixed physics point: --fix them (they then sit at their CV in the 4nu hypotheses).")
+                % __func__ % loose.c_str();
+            res.ok = false;
+            return res;
+        }
         if (!loose.empty() && !acfg.legacy_nuisance_pin) {
             if (model->nparams > 2) {
                 log<LOG_ERROR>(L"%1% || physics parameter(s) %2% are neither axes, fixed nor profiled. The bank would pin "
@@ -418,6 +587,25 @@ AdaptiveFCResult run_adaptive_fc(
     // A bank (or archive) must have been built with the same profiled
     // parameters, model, metric and config as this classification run.
     auto check_manifest = [&](const ProfileManifest &m, const std::string &what) -> bool {
+        if (m.statistic != run_manifest.statistic) {
+            auto name = [](uint8_t s) { return s == (uint8_t)AFCStatistic::CLs ? "freq-cls" : "fc-adaptive"; };
+            log<LOG_ERROR>(L"%1% || %2% is a %3% artifact but this is a %4% run; their toys record different statistics.")
+                % __func__ % what.c_str() % name(m.statistic) % name(run_manifest.statistic);
+            return false;
+        }
+        if (m.cls() && (m.config_hash != run_manifest.config_hash || m.model_tag != run_manifest.model_tag
+                        || m.chi2 != run_manifest.chi2 || m.shape_only != run_manifest.shape_only)) {
+            log<LOG_ERROR>(L"%1% || %2% was built for another config, model, metric (-c) or --shapeonly setting.")
+                % __func__ % what.c_str();
+            return false;
+        }
+        if (m.cls() && m.setup_fp != run_manifest.setup_fp) {
+            log<LOG_ERROR>(L"%1% || %2% was built for another null hypothesis (--null), physics --fix values, axes, "
+                           L"--event-by-event setting, covariance mode (--fixed-cov / --lndet / --cov-reference) or "
+                           L"systematic selection (--syst-list / --exclude-systs / --projector).")
+                % __func__ % what.c_str();
+            return false;
+        }
         if (m.overlap_fp != run_manifest.overlap_fp) {
             const char *how = m.overlap_fp == 0 ? "without the MC statistical overlap this run uses"
                             : run_manifest.overlap_fp == 0 ? "with MC statistical overlap, which this run does not use"
@@ -580,6 +768,11 @@ AdaptiveFCResult run_adaptive_fc(
                 res.ok = false;
                 return res;
             }
+            // CLs toys pool only with toys of the same statistic and setup.
+            if ((cls || in.manifest.cls()) && !check_manifest(in.manifest, path)) {
+                res.ok = false;
+                return res;
+            }
             // Profile banks pool only with banks built for the same dataset and setup.
             if (first_input) {
                 bank.manifest = in.manifest;
@@ -650,7 +843,7 @@ AdaptiveFCResult run_adaptive_fc(
 
         int empty_cells = 0;
         for (const auto &v : bank.cell_pes) if (v.empty()) ++empty_cells;
-        const std::string bank_out = acfg.output_tag + "_bank.bin";
+        const std::string bank_out = bank_file;
         if (save_bank(bank, bank_out)) {
             res.bank_path = bank_out;
             log<LOG_INFO>(L"%1% || merge-bank: wrote %2% -- %3% cells, %4% PEs carried "
@@ -693,13 +886,17 @@ AdaptiveFCResult run_adaptive_fc(
             res.ok = false;
             return res;
         }
-        const std::string bank_in    = acfg.output_tag + "_bank.bin";
-        const std::string brazil_bin = acfg.output_tag + "_brazil.bin";
+        const std::string bank_in    = bank_file;
+        const std::string brazil_bin = throws_file;
         PEBank bank;
         if (!load_bank(bank, bank_in)) {
             log<LOG_ERROR>(L"%1% || merge-brazil: failed to load %2%. "
                            L"Run --mode merge-bank / init-bank (same -o) first.")
                 % __func__ % bank_in.c_str();
+            res.ok = false;
+            return res;
+        }
+        if (cls && !check_manifest(bank.manifest, bank_in)) {
             res.ok = false;
             return res;
         }
@@ -724,6 +921,7 @@ AdaptiveFCResult run_adaptive_fc(
         merged.finest_ny = bank.finest_ny;
         merged.n_cells   = n_cells;
         merged.manifest  = bank.manifest;
+        if (cls) merged.cell_fp = CellFootprintHash(bank);
 
         // Dedupe: hash -> accepted throw indices with that hash; exact byte
         // compare on match so a hash collision can never drop a real throw.
@@ -767,6 +965,13 @@ AdaptiveFCResult run_adaptive_fc(
             if (in.manifest != bank.manifest) {
                 log<LOG_ERROR>(L"%1% || merge-brazil: %2% was thrown against a bank with a different profile manifest; refusing to merge.")
                     % __func__ % path.c_str();
+                res.ok = false;
+                return res;
+            }
+            if (cls && in.cell_fp != merged.cell_fp) {
+                log<LOG_ERROR>(L"%1% || merge-null: %2% was evaluated on another cell list than %3%; its per-cell values "
+                               L"would land on the wrong cells. Throw it against this bank.")
+                    % __func__ % path.c_str() % bank_in.c_str();
                 res.ok = false;
                 return res;
             }
@@ -814,8 +1019,9 @@ AdaptiveFCResult run_adaptive_fc(
         // Re-classify all merged throws against the current bank and emit the
         // band outputs — same tail as --mode brazil (see aggregate_brazil_throws).
         const int min_pes = std::max(10, acfg.n_pe_min);
-        BrazilAggregation agg =
-            aggregate_brazil_throws(bank, merged, acfg.cl_targets, min_pes, nthreads);
+        BrazilAggregation agg = cls
+            ? aggregate_cls_throws(bank, merged, acfg.cl_targets, min_pes, min_null, nthreads)
+            : aggregate_brazil_throws(bank, merged, acfg.cl_targets, min_pes, nthreads);
         emit_brazil_outputs(bank, bank_in, merged, agg, acfg, *model,
                             xaxis_idx, yaxis_idx, fakeDataParams);
 
@@ -828,11 +1034,11 @@ AdaptiveFCResult run_adaptive_fc(
         res.total_pes_generated = total_pes;
         res.mean_pes_per_cell   = n_cells > 0 ? (float)total_pes / (float)n_cells : 0.0f;
 
-        log<LOG_INFO>(L"%1% || merge-brazil done: %2% throws carried from %3% archive(s) "
-                      L"(%4% duplicates dropped) across %5% cells; outputs %6%, %7%_brazil_band.pdf, %7%_brazil.root.")
+        log<LOG_INFO>(L"%1% || merge done: %2% throws carried from %3% archive(s) "
+                      L"(%4% duplicates dropped) across %5% cells; outputs %6%, %7% and its PDF.")
             % __func__ % (long long)total_carried % (int)acfg.merge_inputs.size()
             % (long long)total_dups % n_cells
-            % brazil_bin.c_str() % acfg.output_tag.c_str();
+            % brazil_bin.c_str() % band_root.c_str();
         return res;
     }
 
@@ -873,7 +1079,7 @@ AdaptiveFCResult run_adaptive_fc(
     // ---- Mode: print-bank ---------------------------------------------------
     // Loads an existing bank artifact and writes a summary PDF. No fitting.
     if (acfg.mode == AdaptiveFCMode::PrintBank) {
-        const std::string bank_in = acfg.output_tag + "_bank.bin";
+        const std::string bank_in = bank_file;
         PEBank bank;
         if (!load_bank(bank, bank_in)) {
             log<LOG_ERROR>(L"%1% || print-bank: failed to load %2%.") % __func__ % bank_in.c_str();
@@ -881,7 +1087,7 @@ AdaptiveFCResult run_adaptive_fc(
             return res;
         }
 
-        const std::string out_pdf = acfg.output_tag + "_bank_summary.pdf";
+        const std::string out_pdf = bank_stem + "_summary.pdf";
         const bool xlog_axis = (xaxis_idx < model->is_log10.size()) ? model->is_log10[xaxis_idx] : acfg.logx;
         const bool ylog_axis = (yaxis_idx < model->is_log10.size()) ? model->is_log10[yaxis_idx] : acfg.logy;
         const std::string xlabel = xaxis_idx < model->nparams
@@ -892,9 +1098,12 @@ AdaptiveFCResult run_adaptive_fc(
         plot_pebank_summary_pdf(bank, out_pdf, bank_in, xlabel, ylabel,
                                 acfg.logx, acfg.logy, xlog_axis, ylog_axis);
 
-        const std::string per_cell_pdf = acfg.output_tag + "_bank_per_cell.pdf";
+        const std::string per_cell_pdf = bank_stem + "_per_cell.pdf";
         plot_pebank_pes_multipage_pdf(bank, per_cell_pdf, xlabel, ylabel,
                                       xlog_axis, ylog_axis);
+        if (bank.manifest.cls())
+            log<LOG_INFO>(L"%1% || print-bank: freq-cls bank; per PE, chi2_syst = 4nu fit at the cell, chi2_osc = fit at the null.")
+                % __func__;
         if (bank.manifest.profiled()) {
             log<LOG_INFO>(L"%1% || print-bank: profile bank (NOvA construction), %2% profiled parameter(s), dataset fingerprint %3%.")
                 % __func__ % (int)bank.manifest.profile_idx.size() % bank.manifest.data_fp;
@@ -917,6 +1126,172 @@ AdaptiveFCResult run_adaptive_fc(
     // as surface/fc/profile), classifies every cell against the bank's
     // per-cell critical Δχ² at each requested CL, and writes a verdict PDF.
     // No PE generation. Bank is read-only.
+    //
+    // freq-cls takes this branch below as --mode observed: the data's statistic
+    // chi2(cell) - chi2(null) at every cell, p1 from the cell's bank toys, p0 from
+    // the null throws, CLs = p1/p0.
+    if (cls && acfg.mode == AdaptiveFCMode::Asimov) {
+        PEBank bank;
+        if (!load_bank(bank, bank_file)) {
+            log<LOG_ERROR>(L"%1% || observed: failed to load %2%. Run --mode init-bank (same -o) first.")
+                % __func__ % bank_file.c_str();
+            res.ok = false;
+            return res;
+        }
+        if (!check_manifest(bank.manifest, bank_file)) {
+            res.ok = false;
+            return res;
+        }
+        BrazilArchive arc;
+        if (!load_brazil_archive(arc, throws_file)) {
+            log<LOG_ERROR>(L"%1% || observed: failed to load %2%. Run --mode null-throws (same -o) first: the null "
+                           L"throws give p0.") % __func__ % throws_file.c_str();
+            res.ok = false;
+            return res;
+        }
+        if (arc.n_cells != bank.n_cells || arc.finest_nx != bank.finest_nx || arc.finest_ny != bank.finest_ny
+            || arc.manifest != bank.manifest || arc.cell_fp != CellFootprintHash(bank)) {
+            log<LOG_ERROR>(L"%1% || observed: %2% does not belong to %3% (other mesh or setup).")
+                % __func__ % throws_file.c_str() % bank_file.c_str();
+            res.ok = false;
+            return res;
+        }
+        const int n_null = (int)arc.per_throw_dchi2.size();
+        if (n_null < min_null) {
+            log<LOG_ERROR>(L"%1% || observed: only %2% null throws in %3%; run --mode null-throws for at least %4% "
+                           L"(a few hundred for a usable p0).") % __func__ % n_null % throws_file.c_str() % min_null;
+            res.ok = false;
+            return res;
+        }
+        if (n_null < 100)
+            log<LOG_WARNING>(L"%1% || observed: %2% null throws; p0 and the band are coarse below a few hundred.")
+                % __func__ % n_null;
+
+        progress.finish_all(false);
+        std::vector<std::pair<int, std::string>> ob_cfg{{bank.n_cells, "freq-cls observed cells"}};
+        MultiPROgressBar ob_progress(ob_cfg);
+        ob_progress.initialize_display();
+        ob_progress.start_display_thread();
+        const std::vector<uint64_t> cell_keys = bank_cell_keys(bank);
+        AsimovObs obs = compute_asimov_obs(
+            config, prop, systs, *model, fitconfig, data,
+            acfg.chi2, acfg.binned, acfg.shape_only, xaxis_idx, yaxis_idx,
+            bank.cell_center_x, bank.cell_center_y,
+            proseed, nthreads, ob_progress, 0,
+            spec, &cell_keys, nullptr, false, &null_phys);
+        ob_progress.finish_all(true);
+
+        const int min_alt = std::max(10, acfg.n_pe_min);
+        const ClsTables tables = build_cls_tables(bank, &arc);
+        std::vector<ClsValue> values((size_t)bank.n_cells);
+        for (int c = 0; c < bank.n_cells; ++c)
+            values[(size_t)c] = cls_at(tables, c, obs.dchi2_obs[(size_t)c], min_alt, min_null);
+        std::vector<std::vector<float>> field(acfg.cl_targets.size(), std::vector<float>((size_t)bank.n_cells));
+        for (size_t k = 0; k < acfg.cl_targets.size(); ++k)
+            for (int c = 0; c < bank.n_cells; ++c)
+                field[k][(size_t)c] = cls_contour_field(values[(size_t)c], acfg.cl_targets[k]);
+
+        const bool xlog_axis = (xaxis_idx < model->is_log10.size()) ? model->is_log10[xaxis_idx] : acfg.logx;
+        const bool ylog_axis = (yaxis_idx < model->is_log10.size()) ? model->is_log10[yaxis_idx] : acfg.logy;
+        const std::string xlabel = xaxis_idx < model->nparams ? model->pretty_param_names.at(xaxis_idx) : std::string("x");
+        const std::string ylabel = yaxis_idx < model->nparams ? model->pretty_param_names.at(yaxis_idx) : std::string("y");
+
+        plot_cls_contour_pdf(bank, field, acfg.cl_targets, acfg.output_tag + "_cls_observed.pdf",
+                             xlabel, ylabel, acfg.logx, acfg.logy, xlog_axis, ylog_axis);
+        std::vector<float> log_cls((size_t)bank.n_cells, 0.0f);
+        for (int c = 0; c < bank.n_cells; ++c)
+            if (values[(size_t)c].decidable) log_cls[(size_t)c] = std::log10(std::max(values[(size_t)c].cls, 1e-4f));
+        plot_cell_value_map_pdf(bank, log_cls, "Observed CL_{s} (undecidable cells at 0)",
+                                acfg.output_tag + "_cls_observed_map.pdf", xlabel, ylabel, "log_{10} CL_{s}",
+                                acfg.logx, acfg.logy, xlog_axis, ylog_axis);
+        save_cls_observed_root(bank, obs, tables, values, acfg.cl_targets, field,
+                               acfg.output_tag + "_cls_observed.root", xlog_axis, ylog_axis);
+        {
+            // Same per-cell table as text, axes in physical units.
+            const std::string txt = acfg.output_tag + "_cls_observed.txt";
+            if (FILE *f = std::fopen(txt.c_str(), "w")) {
+                std::fprintf(f, "# freq-cls observed: chi2 at the null = %g, %d null throws\n", obs.chi2_osc_global, n_null);
+                std::fprintf(f, "# x_phys y_phys dchi2_obs p0 p1 cls cls_err n_alt n_null mean_alt mean_null sd_alt sd_null");
+                for (float cl : acfg.cl_targets) std::fprintf(f, " excluded_%.4f", cl);
+                std::fprintf(f, "\n");
+                for (int c = 0; c < bank.n_cells; ++c) {
+                    const ClsValue &v = values[(size_t)c];
+                    const auto moments = [](const std::vector<float> &x) {
+                        double s = 0.0, s2 = 0.0;
+                        for (float y : x) { s += y; s2 += (double)y * y; }
+                        if (x.empty()) return std::make_pair(0.0, 0.0);
+                        const double m = s / (double)x.size();
+                        return std::make_pair(m, std::sqrt(std::max(0.0, s2 / (double)x.size() - m * m)));
+                    };
+                    const auto ma = moments(tables.alt[(size_t)c]), mn = moments(tables.null[(size_t)c]);
+                    const float xm = bank.cell_center_x[(size_t)c], ym = bank.cell_center_y[(size_t)c];
+                    std::fprintf(f, "%.6g %.6g %.6g %.6g %.6g %.6g %.4g %d %d %.6g %.6g %.6g %.6g",
+                                 xlog_axis ? std::pow(10.0f, xm) : xm, ylog_axis ? std::pow(10.0f, ym) : ym,
+                                 obs.dchi2_obs[(size_t)c], v.p0, v.p1, v.cls, v.cls_err, v.n_alt, v.n_null,
+                                 ma.first, mn.first, ma.second, mn.second);
+                    for (float cl : acfg.cl_targets)
+                        std::fprintf(f, " %d", !v.decidable ? -1 : (v.cls <= 1.0f - cl ? 1 : 0));
+                    std::fprintf(f, "\n");
+                }
+                std::fclose(f);
+            }
+        }
+
+        // The headline figure: the expected band from the null throws with the observed line on top.
+        const BrazilAggregation agg = aggregate_cls_throws(bank, arc, acfg.cl_targets, min_alt, min_null, nthreads);
+        plot_brazil_band_pdf(bank, agg.inclusion_frac, acfg.cl_targets, acfg.output_tag + "_cls_band_observed.pdf",
+                             bank_file, xlabel, ylabel, acfg.logx, acfg.logy, xlog_axis, ylog_axis,
+                             /*draw_truth_marker=*/ false, 0.0f, 0.0f,
+                             agg.n_kept_per_cl, agg.n_dropped_per_cl, acfg.band_flag, &field, true);
+
+        // Per-cell distributions where the verdict is close: within a factor 3 of the
+        // first CL's threshold, nearest first.
+        if (!acfg.cl_targets.empty()) {
+            const float alpha = 1.0f - acfg.cl_targets.front();
+            std::vector<std::pair<float, int>> near;
+            for (int c = 0; c < bank.n_cells; ++c) {
+                const auto &v = values[(size_t)c];
+                if (!v.decidable) continue;
+                const float d = std::abs(std::log10(std::max(v.cls, 1e-6f)) - std::log10(alpha));
+                if (d < std::log10(3.0f)) near.emplace_back(d, c);
+            }
+            std::sort(near.begin(), near.end());
+            std::vector<int> cells;
+            for (size_t i = 0; i < near.size() && i < 40; ++i) cells.push_back(near[i].second);
+            plot_cls_cell_distributions_pdf(bank, tables, obs.dchi2_obs, values, cells,
+                                            acfg.output_tag + "_cls_observed_cells.pdf",
+                                            xlabel, ylabel, xlog_axis, ylog_axis);
+        }
+
+        int n_beyond = 0;
+        for (const auto &v : values) n_beyond += v.beyond_null ? 1 : 0;
+        int64_t n_alt_total = 0;
+        for (const auto &p : bank.cell_pes) n_alt_total += (int64_t)p.size();
+        log<LOG_INFO>(L"%1% || observed: chi2 at the null = %2%; %3% bank toys per cell (mean), %4% null throws.")
+            % __func__ % obs.chi2_osc_global
+            % (bank.n_cells > 0 ? (float)n_alt_total / (float)bank.n_cells : 0.0f) % n_null;
+        for (size_t k = 0; k < acfg.cl_targets.size(); ++k) {
+            const float alpha = 1.0f - acfg.cl_targets[k];
+            int n_ex = 0, n_ok = 0, n_und = 0, n_marginal = 0;
+            for (const auto &v : values) {
+                if (!v.decidable) { ++n_und; continue; }
+                if (v.cls <= alpha) ++n_ex; else ++n_ok;
+                if (std::abs(v.cls - alpha) < 2.0f * v.cls_err) ++n_marginal;
+            }
+            log<LOG_INFO>(L"%1% || observed CLs %2%%%: excluded=%3%, allowed=%4%, undecidable=%5%; %6% decided cells "
+                          L"lie within 2 sigma (toy statistics) of CLs = %7% -- top up the bank there if they matter.")
+                % __func__ % (acfg.cl_targets[k] * 100.0f) % n_ex % n_ok % n_und % n_marginal % alpha;
+        }
+        if (n_beyond > 0)
+            log<LOG_WARNING>(L"%1% || observed: at %2% cells the data lie beyond every null throw (p0 = 0); CLs is set "
+                             L"from p1 alone there. More null throws resolve it.") % __func__ % n_beyond;
+
+        res.bank_path    = bank_file;
+        res.n_meta_cells = bank.n_cells;
+        res.n_throws_done = n_null;
+        return res;
+    }
+
     if (acfg.mode == AdaptiveFCMode::Asimov) {
         const std::string bank_in = acfg.output_tag + "_bank.bin";
         PEBank bank;
@@ -1058,12 +1433,14 @@ AdaptiveFCResult run_adaptive_fc(
     //
     // (Substage 2 — adaptive bank top-up triggered by undecidable verdicts —
     // is a separate slice on top of this.)
+    // freq-cls runs this as --mode null-throws: the throws are thrown at the null and
+    // record chi2(cell) - chi2(null); they are p0's distribution and the expected band.
     if (acfg.mode == AdaptiveFCMode::Brazil) {
-        const std::string bank_in = acfg.output_tag + "_bank.bin";
-        const std::string brazil_bin = acfg.output_tag + "_brazil.bin";
+        const std::string bank_in = bank_file;
+        const std::string brazil_bin = throws_file;
         PEBank bank;
         if (!load_bank(bank, bank_in)) {
-            log<LOG_ERROR>(L"%1% || brazil: failed to load %2%.") % __func__ % bank_in.c_str();
+            log<LOG_ERROR>(L"%1% || %2%: failed to load %3%.") % __func__ % throws_mode % bank_in.c_str();
             res.ok = false;
             return res;
         }
@@ -1093,6 +1470,7 @@ AdaptiveFCResult run_adaptive_fc(
         arc.finest_ny = bank.finest_ny;
         arc.n_cells   = n_cells;
         arc.manifest  = bank.manifest;
+        if (cls) arc.cell_fp = CellFootprintHash(bank);
         {
             std::ifstream test(brazil_bin, std::ios::binary);
             if (test.is_open()) {
@@ -1102,23 +1480,24 @@ AdaptiveFCResult run_adaptive_fc(
                     && existing.n_cells   == n_cells
                     && existing.finest_nx == bank.finest_nx
                     && existing.finest_ny == bank.finest_ny
-                    && existing.manifest  == bank.manifest) {
+                    && existing.manifest  == bank.manifest
+                    && existing.cell_fp   == arc.cell_fp) {
                     arc.per_throw_global_chi2 = std::move(existing.per_throw_global_chi2);
                     arc.per_throw_dchi2       = std::move(existing.per_throw_dchi2);
                     arc.per_throw_phys_hat    = std::move(existing.per_throw_phys_hat);
-                    log<LOG_INFO>(L"%1% || brazil: loaded existing archive %2% (%3% prior throws).")
-                        % __func__ % brazil_bin.c_str() % (int)arc.per_throw_dchi2.size();
+                    log<LOG_INFO>(L"%1% || %2%: loaded existing archive %3% (%4% prior throws).")
+                        % __func__ % throws_mode % brazil_bin.c_str() % (int)arc.per_throw_dchi2.size();
                 } else {
-                    log<LOG_WARNING>(L"%1% || brazil: existing archive %2% has mismatched footprint; ignoring and starting fresh.")
-                        % __func__ % brazil_bin.c_str();
+                    log<LOG_WARNING>(L"%1% || %2%: existing archive %3% has mismatched footprint; ignoring and starting fresh.")
+                        % __func__ % throws_mode % brazil_bin.c_str();
                 }
             }
         }
         const int n_existing = (int)arc.per_throw_dchi2.size();
         const int n_total    = n_existing + n_new;
 
-        log<LOG_INFO>(L"%1% || brazil: bank=%2% (%3% cells, %4% CLs, min_pes=%5%); existing=%6% throws, new=%7%, total after=%8%.")
-            % __func__ % bank_in.c_str() % n_cells % n_cl % min_pes
+        log<LOG_INFO>(L"%1% || %2%: bank=%3% (%4% cells, %5% CLs, min_pes=%6%); existing=%7% throws, new=%8%, total after=%9%.")
+            % __func__ % throws_mode % bank_in.c_str() % n_cells % n_cl % min_pes
             % n_existing % n_new % n_total;
 
         // Reserve room for new throws so we can index by absolute throw_idx.
@@ -1133,7 +1512,7 @@ AdaptiveFCResult run_adaptive_fc(
         // (see PROfit.cxx), so finish_all(false) — no spurious refresh.
         progress.finish_all(false);
         std::vector<std::pair<int, std::string>> bar_cfg;
-        bar_cfg.push_back({n_new, "Brazil throws (new)"});
+        bar_cfg.push_back({n_new, cls ? "Null throws (new)" : "Brazil throws (new)"});
         MultiPROgressBar brazil_progress(bar_cfg);
         brazil_progress.initialize_display();
         brazil_progress.start_display_thread();
@@ -1149,14 +1528,15 @@ AdaptiveFCResult run_adaptive_fc(
         for (int t_new = 0; t_new < n_new; ++t_new) {
             const int t_abs = n_existing + t_new;
             PROdata throw_data = generate_pseudo_experiment_data(
-                config, prop, systs, *model, fakeDataParams, acfg.binned, brazil_frac_root, brazil_prior_sampler, proseed);
+                config, prop, systs, *model, cls ? null_params : fakeDataParams, acfg.binned,
+                brazil_frac_root, brazil_prior_sampler, proseed);
 
             AsimovObs obs = compute_asimov_obs(
                 config, prop, systs, *model, fitconfig, throw_data,
                 acfg.chi2, acfg.binned, acfg.shape_only, xaxis_idx, yaxis_idx,
                 bank.cell_center_x, bank.cell_center_y,
                 proseed, nthreads, silent_progress, 0,
-                spec, &cell_keys, &bank.cell_truth_phys);
+                spec, &cell_keys, &bank.cell_truth_phys, false, cls ? &null_phys : nullptr);
 
             arc.per_throw_global_chi2[(size_t)t_abs] = obs.chi2_osc_global;
             for (int c = 0; c < n_cells; ++c) {
@@ -1169,8 +1549,9 @@ AdaptiveFCResult run_adaptive_fc(
                         phat.push_back(obs.cell_phys_hat[(size_t)c][(size_t)i]);
             }
 
-            log<LOG_INFO>(L"%1% || brazil throw %2%/%3% (abs=%4%): chi2_osc_global=%5%.")
-                % __func__ % (t_new + 1) % n_new % t_abs % obs.chi2_osc_global;
+            log<LOG_INFO>(L"%1% || %2% throw %3%/%4% (abs=%5%): %6%=%7%.")
+                % __func__ % throws_mode % (t_new + 1) % n_new % t_abs
+                % (cls ? "chi2_null" : "chi2_osc_global") % obs.chi2_osc_global;
             brazil_progress.increment_bar(0);
         }
         brazil_progress.finish_all(true);
@@ -1182,12 +1563,13 @@ AdaptiveFCResult run_adaptive_fc(
         //     bank, apply the closed-contour filter, and aggregate per-cell
         //     inclusion fractions — shared with --mode brazil-cleanup, see
         //     aggregate_brazil_throws above for the details.
-        BrazilAggregation agg =
-            aggregate_brazil_throws(bank, arc, acfg.cl_targets, min_pes, nthreads);
+        BrazilAggregation agg = cls
+            ? aggregate_cls_throws(bank, arc, acfg.cl_targets, min_pes, min_null, nthreads)
+            : aggregate_brazil_throws(bank, arc, acfg.cl_targets, min_pes, nthreads);
 
         // Outputs.
-        const std::string brazil_pdf  = acfg.output_tag + "_brazil_band.pdf";
-        const std::string brazil_root = acfg.output_tag + "_brazil.root";
+        const std::string brazil_pdf  = acfg.output_tag + (cls ? "_cls_band.pdf" : "_brazil_band.pdf");
+        const std::string brazil_root = band_root;
         emit_brazil_outputs(bank, bank_in, arc, agg, acfg, *model,
                             xaxis_idx, yaxis_idx, fakeDataParams);
 
@@ -1223,8 +1605,8 @@ AdaptiveFCResult run_adaptive_fc(
     //   ... -o v2   --mode init-bank  ...   (top up the new fine cells)
     //   ... -o v2   --mode brazil     ...   (re-throw; archives are per-mesh)
     if (acfg.mode == AdaptiveFCMode::BrazilCleanup) {
-        const std::string bank_in     = acfg.output_tag + "_bank.bin";
-        const std::string brazil_root = acfg.output_tag + "_brazil.root";
+        const std::string bank_in     = bank_file;
+        const std::string brazil_root = band_root;
         PEBank bank;
         if (!load_bank(bank, bank_in)) {
             log<LOG_ERROR>(L"%1% || brazil-cleanup: failed to load %2%.") % __func__ % bank_in.c_str();
@@ -1252,8 +1634,8 @@ AdaptiveFCResult run_adaptive_fc(
         if (n_curves_used == 0) {
             log<LOG_ERROR>(L"%1% || brazil-cleanup: no matching contour TGraphs in %2% "
                            L"(need brazil_cl_<CL>_<q>_seg* for the requested --cl / --cleanup-quantiles). "
-                           L"Run --mode brazil (same -o) first, and check the CLs match.")
-                % __func__ % brazil_root.c_str();
+                           L"Run --mode %3% (same -o) first, and check the CLs match.")
+                % __func__ % brazil_root.c_str() % throws_mode;
             res.ok = false;
             return res;
         }
@@ -1278,9 +1660,9 @@ AdaptiveFCResult run_adaptive_fc(
             log<LOG_INFO>(L"%1% || brazil-cleanup: wrote %2% (%3% cells). Next: "
                           L"--mode merge-mesh -o <new> --merge-input %4%_mesh.bin %2%; "
                           L"--mode merge-bank -o <new> --merge-input %5%; "
-                          L"--mode init-bank -o <new>; --mode brazil -o <new>.")
+                          L"--mode init-bank -o <new>; --mode %6% -o <new>.")
                 % __func__ % mesh_out.c_str() % (int)cleanup.cells.size()
-                % acfg.output_tag.c_str() % bank_in.c_str();
+                % acfg.output_tag.c_str() % bank_in.c_str() % throws_mode;
         }
         res.n_meta_cells     = (int)cleanup.cells.size();
         res.n_baseline_cells = cleanup.n_baseline_cells;
@@ -1289,16 +1671,18 @@ AdaptiveFCResult run_adaptive_fc(
     }
 
     const std::string mesh_path = acfg.output_tag + "_mesh.bin";
-    const std::string bank_path = acfg.output_tag + "_bank.bin";
+    const std::string bank_path = bank_file;
 
     // ---- Mode: build-mesh ---------------------------------------------------
     // Wilks prepass + meta-mesh + diagnostics. Saves <tag>_mesh.bin and the
     // slice-1 PDFs. Does NOT generate PEs. Always rebuilds — running this mode
-    // is the explicit request to (re)compute the mesh.
+    // is the explicit request to (re)compute the mesh. freq-cls throws the
+    // prepass at the null: the mesh should resolve where 3nu experiments
+    // exclude, wherever -i puts the data.
     if (acfg.mode == AdaptiveFCMode::BuildMesh) {
         std::vector<PROmesh::AMRResult> per_throw_meshes =
             generate_throws(config, prop, systs, *model, fitconfig, proseed,
-                            fakeDataParams, acfg, nthreads, xaxis_idx, yaxis_idx, progress);
+                            cls ? null_params : fakeDataParams, acfg, nthreads, xaxis_idx, yaxis_idx, progress);
         res.n_throws_done = (int)per_throw_meshes.size();
         res.leaves_per_throw.reserve(per_throw_meshes.size());
         for (const auto &amr : per_throw_meshes) res.leaves_per_throw.push_back((int)amr.leaves.size());
@@ -1395,7 +1779,7 @@ AdaptiveFCResult run_adaptive_fc(
                     // Never mix toys thrown at different truths into one cell.
                     if (existing.manifest != bank.manifest) {
                         log<LOG_ERROR>(L"%1% || init-bank: existing %2% was built with a different profile manifest "
-                                       L"(profiled parameters, dataset, config, metric or statistical overlap). Use another -o, or delete it.")
+                                       L"(profiled parameters, dataset, config, metric, statistical overlap or freq-cls setup). Use another -o, or delete it.")
                             % __func__ % bank_path.c_str();
                         progress.finish_all(false);
                         res.ok = false;
@@ -1493,7 +1877,7 @@ AdaptiveFCResult run_adaptive_fc(
         cells_progress.start_display_thread();
 
         schedule_pes(acfg, config, prop, systs, *model, fitconfig, proseed, frac_root,
-                     spec, cell_truth, bank, nthreads, cells_progress, 0, res);
+                     spec, cell_truth, bank, nthreads, cells_progress, 0, res, cls ? &null_phys : nullptr);
 
         cells_progress.finish_all(true);
 
@@ -1503,7 +1887,7 @@ AdaptiveFCResult run_adaptive_fc(
 
         // Auto-print bank summary + per-cell PDFs.
         {
-            const std::string summary_pdf = acfg.output_tag + "_bank_summary.pdf";
+            const std::string summary_pdf = bank_stem + "_summary.pdf";
             const bool xlog_axis = xlog;
             const bool ylog_axis = ylog;
             const std::string xlabel = xaxis_idx < model->nparams
@@ -1513,7 +1897,7 @@ AdaptiveFCResult run_adaptive_fc(
             plot_pebank_summary_pdf(bank, summary_pdf, bank_path, xlabel, ylabel,
                                     acfg.logx, acfg.logy, xlog_axis, ylog_axis);
 
-            const std::string per_cell_pdf = acfg.output_tag + "_bank_per_cell.pdf";
+            const std::string per_cell_pdf = bank_stem + "_per_cell.pdf";
             plot_pebank_pes_multipage_pdf(bank, per_cell_pdf, xlabel, ylabel,
                                           xlog_axis, ylog_axis);
             if (bank.manifest.profiled())

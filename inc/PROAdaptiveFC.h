@@ -35,6 +35,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -56,13 +57,29 @@ namespace PROfit {
     };
 
     /**
+     * @brief Test statistic of an adaptive construction.
+     *
+     * The mesh, the per-cell toy bank, the throw archive and the merge tools are
+     * shared; the statistic decides what a toy records and how cells are classified.
+     */
+    enum class AFCStatistic : uint8_t {
+        FC  = 0, ///< fc-adaptive: Δχ² = χ²(cell) − χ²(global best fit); a cell is in the region when Δχ²_obs ≤ its bank quantile.
+        CLs = 1, ///< freq-cls (MicroBooNE frequentist CLs): Δχ² = χ²(cell) − χ²(null), physics pinned in both;
+                 ///< CLs = p1/p0 with right-tail p-values from toys at the cell (bank) and at the null (throw archive).
+    };
+
+    /**
      * @brief CLI-driven configuration for the adaptive FC pipeline.
      *
-     * Populated by the fc-adaptive subcommand in bin/PROfit.cxx; which fields
-     * are consumed depends on the selected AdaptiveFCMode.
+     * Populated by the fc-adaptive and freq-cls subcommands (bin/PROfit_afc.cxx);
+     * which fields are consumed depends on the selected AdaptiveFCMode and statistic.
      */
     struct AdaptiveFCConfig {
         AdaptiveFCMode mode = AdaptiveFCMode::InitBank;
+        AFCStatistic statistic = AFCStatistic::FC;
+        /// freq-cls null hypothesis, name → physical value. Unlisted physics parameters sit at
+        /// the model default (no oscillation for the SBL models).
+        std::map<std::string, float> cls_null_point;
 
         // Wilks pre-pass.
         int   n_throws            = 200;
@@ -240,8 +257,8 @@ namespace PROfit {
      * can be re-derived if ever needed by re-running the throw with the same seed.
      */
     struct PEBankRecord {
-        float    chi2_syst = 0.0f; ///< Best-fit chi^2 from the syst-only minimisation.
-        float    chi2_osc  = 0.0f; ///< Best-fit chi^2 from the full (syst + osc) minimisation.
+        float    chi2_syst = 0.0f; ///< Best-fit chi^2 from the syst-only minimisation (physics at the cell).
+        float    chi2_osc  = 0.0f; ///< FC: best-fit chi^2 of the full (syst + osc) minimisation. CLs: the fit with physics at the null.
         float    dchi2     = 0.0f; ///< chi2_syst - chi2_osc.
         uint32_t seed      = 0;    ///< RNG seed used to generate this PE (for reproducibility).
         std::vector<float> phys_hat; ///< Profile banks: constrained-fit best fit of each profiled parameter (manifest order, model space).
@@ -271,14 +288,18 @@ namespace PROfit {
         std::string chi2;
         uint8_t  shape_only = 0;
         uint64_t overlap_fp = 0;      ///< OverlapFingerprint of the MC statistical overlap the toys were thrown with (0 = none).
+        uint8_t  statistic = 0;       ///< AFCStatistic the artifact was built for (0 = FC, every pre-CLs artifact).
+        uint64_t setup_fp = 0;        ///< CLs only: fingerprint of the null point, the pinned physics, the axes, binned/event-by-event and the covariance options.
 
         bool profiled() const { return truth_source != (uint8_t)TruthSource::LegacyPin; }
-        /// Written as a tail: profile banks, and any bank thrown with statistical overlap.
-        bool has_tail() const { return profiled() || overlap_fp != 0; }
+        bool cls() const { return statistic == (uint8_t)AFCStatistic::CLs; }
+        /// Written as a tail: profile banks, CLs artifacts, and any bank thrown with statistical overlap.
+        bool has_tail() const { return profiled() || overlap_fp != 0 || statistic != 0; }
         bool operator==(const ProfileManifest &o) const {
             return truth_source == o.truth_source && profile_idx == o.profile_idx && data_fp == o.data_fp
                 && config_hash == o.config_hash && model_tag == o.model_tag && chi2 == o.chi2
-                && shape_only == o.shape_only && overlap_fp == o.overlap_fp;
+                && shape_only == o.shape_only && overlap_fp == o.overlap_fp
+                && statistic == o.statistic && setup_fp == o.setup_fp;
         }
         bool operator!=(const ProfileManifest &o) const { return !(*this == o); }
     };
@@ -306,6 +327,7 @@ namespace PROfit {
         static constexpr uint32_t MAGIC = 0x41464342;  ///< 'AFCB' (Adaptive FC Bank).
         static constexpr uint16_t VERSION = 3;
         static constexpr uint16_t VERSION_OVERLAP = 4;
+        static constexpr uint16_t VERSION_CLS = 5;
         ///< v2: added cell footprint arrays (i_bl, j_bl, step, level) so the
         ///<     bank is self-describing without needing the MetaMesh sidecar.
         ///< v3: profile banks (manifest, per-cell truths, per-PE phys_hat) as a
@@ -313,6 +335,8 @@ namespace PROfit {
         ///<     written as v2, byte for byte.
         ///< v4: v3 plus the manifest's overlap_fp, for banks thrown with
         ///<     statistical overlap (either truth source).
+        ///< v5: v4 plus the manifest's statistic and setup_fp: freq-cls banks.
+        ///<     FC banks keep the v2/v3/v4 layouts, so older builds refuse a CLs bank.
 
         // Mesh footprint the bank was generated against. Used as a provenance
         // check at load time so we can refuse a (bank, mesh) mismatch.
@@ -379,11 +403,17 @@ namespace PROfit {
      * to whatever's already there (mirrors PEBank additive top-up).
      * v2 (profile banks) appends the manifest and per-throw phys_hat after the
      * unchanged v1 payload; LegacyPin archives are still written as v1.
+     *
+     * freq-cls stores its null-hypothesis throws in the same structure
+     * (<tag>_cls_null.bin): per_throw_global_chi2 is then the fit with physics at
+     * the null, and per_throw_dchi2 the CLs statistic χ²(cell) − χ²(null). Those
+     * throws are both the p0 distribution and the expected-sensitivity band.
      */
     struct BrazilArchive {
         static constexpr uint32_t MAGIC = 0x41464252;  ///< 'AFBR'
         static constexpr uint16_t VERSION = 2;
         static constexpr uint16_t VERSION_OVERLAP = 3; ///< v2 plus the manifest's overlap_fp.
+        static constexpr uint16_t VERSION_CLS = 4;     ///< v3 plus the manifest's statistic and setup_fp (freq-cls null throws).
         // Footprint sanity check vs. the current bank at load time.
         int finest_nx = 0;
         int finest_ny = 0;
@@ -394,7 +424,12 @@ namespace PROfit {
         // v2 (profile banks) only.
         ProfileManifest manifest;
         std::vector<std::vector<float>> per_throw_phys_hat; ///< [throw][cell * n_profiled + k]: conditional best fit per cell.
+        // v4 (freq-cls) only.
+        uint64_t cell_fp = 0; ///< CellFootprintHash of the bank the throws were evaluated on (their per-cell order).
     };
+
+    /// Hash of a bank's cell footprints in order: an archive's per-cell values belong to exactly that list.
+    uint64_t CellFootprintHash(const PEBank &bank);
 
     bool save_brazil_archive(const BrazilArchive &arc, const std::string &path);
     bool load_brazil_archive(BrazilArchive &arc_out, const std::string &path);

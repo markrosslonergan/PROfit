@@ -90,7 +90,7 @@ sed -E 's|filename="[^"]*(fake_sbn_mc_[NF]D\.root)"|filename="/path/to/mc/\1"|' 
 6. [Subcommand `global` — fitting and fitter configuration](#6-subcommand-global--fitting-and-fitter-configuration)
 7. [Subcommand `profile` — 1D profiled Δχ²](#7-subcommand-profile--1d-profiled-δχ²)
 8. [Subcommand `surface` — 2D Wilks surfaces and AMR](#8-subcommand-surface--2d-wilks-surfaces-and-amr)
-9. [Feldman-Cousins: `fc` and `fc-adaptive`](#9-feldman-cousins-fc-and-fc-adaptive)
+9. [Feldman-Cousins and CLs: `fc`, `fc-adaptive`, `freq-cls`](#9-feldman-cousins-and-cls-fc-fc-adaptive-freq-cls)
 10. [PROjector — two-stage pre-fit / projected fits](#10-projector--two-stage-pre-fit--projected-fits)
 11. [PROletariat — grid submission: `proletariat`](#11-proletariat--grid-submission-proletariat)
 
@@ -1859,7 +1859,7 @@ FC-calibrated contour the third parameter must be profiled explicitly
 
 ---
 
-# 9. Feldman-Cousins: `fc` and `fc-adaptive`
+# 9. Feldman-Cousins and CLs: `fc`, `fc-adaptive`, `freq-cls`
 
 Wilks' theorem (Δχ² cuts of 2.30/5.99/...) assumes Gaussian-land: no physical
 boundaries, no degenerate minima. Oscillation fits violate both, so for
@@ -2224,6 +2224,85 @@ Outputs along the way:
 
 Determinism note: with `-n 1` and a fixed `--seed` the entire pipeline is
 bit-reproducible; multithreaded runs are statistically equivalent.
+
+### Frequentist CLs: `freq-cls`
+
+`freq-cls` sets exclusion limits with the frequentist CLs method used by
+MicroBooNE's 3+1 analyses. FC asks "which points does the data allow?";
+CLs asks "which alternative points can the data exclude against the null
+(no oscillation)?". Each point θ of the plane is a simple hypothesis test
+between two **fixed** physics points, with the nuisances fitted in both:
+
+```
+Δχ²(x) = χ²_4ν(x; θ) − χ²_3ν(x)          (physics pinned in both, splines fitted)
+p1 = P(Δχ² ≥ Δχ²_obs | θ true)            from toys thrown at θ      (the bank)
+p0 = P(Δχ² ≥ Δχ²_obs | null true)         from toys thrown at null   (the null throws)
+CLs = p1 / p0,      θ excluded at CL when CLs ≤ 1 − CL   (default --cl 0.95)
+```
+
+Large Δχ² means the data prefer the null. Dividing by p0 keeps CLs from
+excluding where the experiment has no sensitivity: where the two hypotheses
+predict the same spectrum, p1 ≈ p0 and CLs ≈ 1 whatever the data do.
+
+It runs on the fc-adaptive machinery and shares its mesh file, but the
+statistic is different, so the CLs bank and throws have their own files and
+an fc-adaptive stage refuses them (and vice versa):
+
+```
+build-mesh  →  <tag>_<out>_mesh.bin       (Wilks prepass thrown at the null; same file as fc-adaptive's)
+init-bank   →  <tag>_<out>_cls_bank.bin   (toys at every cell, each fitted at the cell and at the null)
+null-throws →  <tag>_<out>_cls_null.bin   (toys at the null, each fitted at the null and at every
+                                           cell; re-running APPENDS) + the expected band
+                                           <tag>_<out>_cls_band.pdf / .root
+observed    →  CLs of the data at every cell: _cls_observed.pdf (contour), _cls_observed_map.pdf,
+               _cls_band_observed.pdf (band + observed line), _cls_observed_cells.pdf (toy
+               distributions of the cells near the threshold), _cls_observed.root / .txt
+print-bank, merge-mesh, merge-bank, merge-null, band-cleanup, print-mesh   (as in fc-adaptive)
+```
+
+```bash
+CLS="freq-cls --throws 25 --prepass-amr-initial 8 8 --prepass-amr-levels 2 $AXES"
+PROfit -x tutorial.xml -t TUT -o cls --seed 405 -n 8 $CLS --mode build-mesh
+PROfit -x tutorial.xml -t TUT -o cls --seed 406 -n 8 $CLS --mode init-bank --n-pe-min 100 --n-pe-max 2000
+PROfit -x tutorial.xml -t TUT -o cls --seed 407 -n 8 $CLS --mode null-throws --n-null-throws 500 --n-pe-min 100
+PROfit -x tutorial.xml -t TUT -o cls --seed 408 -n 8 -d data.xml $CLS --mode observed --n-pe-min 100
+```
+
+Everything before `observed` is independent of the data: the bank and the
+null throws can be built, merged and inspected before unblinding, and the
+expected band (`_cls_band.pdf`) is the sensitivity. The null throws serve
+twice — as p0's distribution for every cell and as the band, the fraction
+of null experiments that do *not* exclude each cell.
+
+Rules and costs:
+
+- **Every non-axis physics parameter must be `--fix`'d**: both hypotheses are
+  fixed points (for a 3+1 plane, fix the third parameter; profiling is refused).
+- **The null** is every physics parameter at its model default (no oscillation
+  for the SBL models). `--null name value ...` (physical units) moves it, e.g. for
+  long-baseline models. The same `--null`, `-c`, `--fix` values, axes,
+  `--event-by-event` and covariance mode must be used at every stage: the bank
+  records them and every later stage refuses a mismatch.
+- **Cost per toy is two nuisance-only fits**, no physics search (an FC toy also
+  needs the free fit and the harmonic Δm² scan). A null throw costs one fit at the
+  null plus one per cell. With only covariance-type systematics (no splines,
+  MicroBooNE's setup) each fit is a single χ² evaluation and a 150k-toy bank takes
+  seconds.
+- **Toy budget**: exclusion at 95% needs p1 resolved near 0.05 × p0, so a few
+  hundred toys per cell at the threshold; `observed` logs how many cells lie within
+  2σ (toy statistics) of CLs = 1 − CL and should be topped up there
+  (`init-bank` again, or `--update-only-layer`). A few hundred null throws at least.
+- **Why not the Gaussian approximation**: Gaussian CLs assumes Δχ² is normal with
+  mean ±Δχ²_Asimov. That holds when the statistic is linear in the data, which
+  needs one covariance for both hypotheses. PROfit's default covariance is rebuilt
+  from each hypothesis's prediction (and CNP's statistical term too), so the toys
+  shift away from the Asimov value; the `mean_alt`/`mean_null` columns of
+  `_cls_observed.txt` show by how much. With `-c pearson --fixed-cov` and no spline
+  nuisances the statistic is linear, the toys centre on ∓Δχ²_Asimov and the Asimov
+  data sit at p0 ≈ ½ — the suite's t95 closure test.
+- Grid campaigns work as for fc-adaptive: ship the mesh (and for null-throw jobs
+  the merged bank, `_cls_bank.bin` is bundled automatically), use distinct
+  `--seed`s, and union the outputs with `merge-bank` / `merge-null`.
 
 ---
 

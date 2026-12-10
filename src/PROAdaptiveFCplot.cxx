@@ -1189,11 +1189,15 @@ void save_asimov_root(
 // nearest decided cells, which is the correct behaviour for the deep-basin
 // region (no PEs available → the band is genuinely the "inside the FC
 // contour" interior).
-static TH2D *build_inclusion_th2d(const PEBank &bank,
-                                  const std::vector<float> &inclusion_frac_per_cell,
-                                  const AxisXform &A,
-                                  const std::string &name,
-                                  int upsample = 1)
+// Same IDW surface for any per-cell value: NaN cells are skipped, and so are
+// negative ones when skip_negative (the inclusion-fraction undecidable sentinel).
+static TH2D *build_cell_field_th2d(const PEBank &bank,
+                                   const std::vector<float> &values_per_cell,
+                                   const AxisXform &A,
+                                   const std::string &name,
+                                   const char *title,
+                                   int upsample,
+                                   bool skip_negative)
 {
     const int up = std::max(1, upsample);
     const int W = bank.finest_nx * up;
@@ -1204,7 +1208,7 @@ static TH2D *build_inclusion_th2d(const PEBank &bank,
     std::vector<double> ex(W + 1), ey(H + 1);
     for (int i = 0; i <= W; ++i) ex[(size_t)i] = (double)A_up.i_to_x(i);
     for (int j = 0; j <= H; ++j) ey[(size_t)j] = (double)A_up.j_to_y(j);
-    TH2D *h = new TH2D(name.c_str(), ";;;P(included)", W, ex.data(), H, ey.data());
+    TH2D *h = new TH2D(name.c_str(), title, W, ex.data(), H, ey.data());
 
     // Collect samples at upsampled-grid sample coordinates (original cell
     // centers scaled by `up`). Skip undecidable cells.
@@ -1212,8 +1216,8 @@ static TH2D *build_inclusion_th2d(const PEBank &bank,
     std::vector<Sample> samples;
     samples.reserve((size_t)bank.n_cells);
     for (int idx = 0; idx < bank.n_cells; ++idx) {
-        const float v = inclusion_frac_per_cell[(size_t)idx];
-        if (v < 0.0f) continue;
+        const float v = values_per_cell[(size_t)idx];
+        if (std::isnan(v) || (skip_negative && v < 0.0f)) continue;
         const float fcx = ((float)bank.cell_i_bl[(size_t)idx]
                         + 0.5f * (float)bank.cell_step[(size_t)idx]) * (float)up;
         const float fcy = ((float)bank.cell_j_bl[(size_t)idx]
@@ -1258,6 +1262,22 @@ static TH2D *build_inclusion_th2d(const PEBank &bank,
         }
     }
     return h;
+}
+
+static TH2D *build_inclusion_th2d(const PEBank &bank,
+                                  const std::vector<float> &inclusion_frac_per_cell,
+                                  const AxisXform &A,
+                                  const std::string &name,
+                                  int upsample = 1)
+{
+    return build_cell_field_th2d(bank, inclusion_frac_per_cell, A, name, ";;;P(included)", upsample, true);
+}
+
+// Upsampling the band PDF uses: 4x the bank's finest grid, capped near 256 bins per axis.
+static int band_upsample(const PEBank &bank)
+{
+    const int finest = std::max({1, bank.finest_nx, bank.finest_ny});
+    return std::max(1, std::min(4, 256 / finest));
 }
 
 // Flag the finest-grid bins traversed by the SAVED Brazil quantile contours:
@@ -1407,7 +1427,9 @@ void plot_brazil_band_pdf(
     float truth_y_phys,
     const std::vector<int> &n_throws_kept,
     const std::vector<int> &n_throws_dropped,
-    const std::string &band_flag)
+    const std::string &band_flag,
+    const std::vector<std::vector<float>> *observed_field,
+    bool cls_labels)
 {
     const bool america_style = band_flag == "america";
     const bool ireland_style = band_flag == "ireland";
@@ -1490,6 +1512,13 @@ void plot_brazil_band_pdf(
         auto segs_med  = extract_contour_graphs(h_incl, 0.50);
         auto segs_q84  = extract_contour_graphs(h_incl, 0.84);
         auto segs_q975 = extract_contour_graphs(h_incl, 0.975);
+        std::vector<TGraph*> segs_obs;
+        if (observed_field && k < observed_field->size()) {
+            TH2D *h_obs = build_cell_field_th2d(bank, (*observed_field)[k], A, Form("obs_cl%zu", k),
+                                                ";;;observed", upsample, false);
+            segs_obs = extract_contour_graphs(h_obs, 0.0);
+            delete h_obs;
+        }
 
         // (1) Brazil-band fills via per-row run-length-encoded TBoxes over
         //   the SAME IDW-smoothed surface (h_incl) the contour outlines in
@@ -1666,6 +1695,14 @@ void plot_brazil_band_pdf(
             g->Draw("L SAME");
         }
 
+        // Observed contour (freq-cls observed mode), solid red on top of the band.
+        for (TGraph *g : segs_obs) {
+            g->SetLineColor(kRed + 1);
+            g->SetLineStyle(1);
+            g->SetLineWidth(3);
+            g->Draw("L SAME");
+        }
+
         // (4) Truth marker.
         if (draw_truth_marker) {
             TMarker *truth = new TMarker((double)truth_x_phys, (double)truth_y_phys, 29);
@@ -1675,17 +1712,25 @@ void plot_brazil_band_pdf(
         }
 
         // (5) Legend with proxy entries for the filled bands. Header carries the CL.
-        TLegend *leg = new TLegend(0.15, 0.13, 0.50, 0.34);
+        TLegend *leg = new TLegend(0.15, 0.13, 0.50, observed_field ? 0.38 : 0.34);
         leg->SetBorderSize(0);
         leg->SetFillStyle(0);
         leg->SetTextSize(0.030);
         const int n_kept = k < n_throws_kept.size()    ? n_throws_kept[k]    : 0;
         const int n_drop = k < n_throws_dropped.size() ? n_throws_dropped[k] : 0;
+        const char *cl_name = cls_labels ? "CL_{s}" : "CL =";
         if (n_drop > 0) {
-            leg->SetHeader(Form("CL = %.1f%%  (N_{throws} = %d, %d closed removed)",
-                                cl * 100.0f, n_kept, n_drop), "L");
+            leg->SetHeader(Form("%s %.1f%%  (N_{throws} = %d, %d closed removed)",
+                                cl_name, cl * 100.0f, n_kept, n_drop), "L");
         } else {
-            leg->SetHeader(Form("CL = %.1f%%  (N_{throws} = %d)", cl * 100.0f, n_kept), "L");
+            leg->SetHeader(Form("%s %.1f%%  (N_{throws} = %d)", cl_name, cl * 100.0f, n_kept), "L");
+        }
+
+        if (observed_field) {
+            TGraph *obs_proxy = new TGraph();
+            obs_proxy->SetLineColor(kRed + 1);
+            obs_proxy->SetLineWidth(3);
+            leg->AddEntry(obs_proxy, segs_obs.empty() ? "Observed (no exclusion)" : "Observed exclusion", "l");
         }
 
         // Median proxy (dashed black line).
@@ -1693,7 +1738,7 @@ void plot_brazil_band_pdf(
         median_proxy->SetLineColor(america_style ? kGray + 2 : kBlack); // white is invisible on the legend, use gray
         median_proxy->SetLineStyle(2);
         median_proxy->SetLineWidth(2);
-        leg->AddEntry(median_proxy, "Median Exclusion", "l");
+        leg->AddEntry(median_proxy, cls_labels ? "Median expected exclusion" : "Median Exclusion", "l");
 
         // ±1σ band proxy (green fill; blue in america, flag green in ireland).
         TBox *box_1sig = new TBox();
@@ -1727,11 +1772,257 @@ void plot_brazil_band_pdf(
         for (TGraph *g : segs_med)  delete g;
         for (TGraph *g : segs_q84)  delete g;
         for (TGraph *g : segs_q975) delete g;
+        for (TGraph *g : segs_obs)  delete g;
     }
 
     c.Print((filename + "]").c_str(), "pdf");
     log<LOG_INFO>(L"%1% || brazil band PDF written to %2% (%3% CLs).")
         % __func__ % filename.c_str() % (int)cl_targets.size();
+}
+
+// --------------------------------------------------------------------
+//  freq-cls outputs.
+// --------------------------------------------------------------------
+
+void plot_cls_contour_pdf(
+    const PEBank &bank,
+    const std::vector<std::vector<float>> &field,
+    const std::vector<float> &cl_targets,
+    const std::string &filename,
+    const std::string &xlabel,
+    const std::string &ylabel,
+    bool logx, bool logy,
+    bool xlog_axis, bool ylog_axis)
+{
+    if (bank.n_cells <= 0 || cl_targets.empty() || field.size() != cl_targets.size()) {
+        log<LOG_WARNING>(L"%1% || plot_cls_contour_pdf: empty input, skipping.") % __func__;
+        return;
+    }
+    AxisXform A{bank.x_lo, bank.x_hi, bank.y_lo, bank.y_hi,
+                bank.finest_nx, bank.finest_ny, xlog_axis, ylog_axis};
+
+    TCanvas c("cls_contour", "freq-cls observed exclusion", 900, 800);
+    if (logx) c.SetLogx();
+    if (logy) c.SetLogy();
+    c.SetLeftMargin(0.13);
+    c.SetRightMargin(0.04);
+    c.SetTopMargin(0.06);
+    c.SetBottomMargin(0.12);
+
+    TH1F *frame = new TH1F("cls_contour_frame",
+                           (std::string("Frequentist CL_{s} exclusion (observed);") + xlabel + ";" + ylabel).c_str(),
+                           1, A.i_to_x(0), A.i_to_x(bank.finest_nx));
+    frame->SetMinimum(A.j_to_y(0));
+    frame->SetMaximum(A.j_to_y(bank.finest_ny));
+    frame->SetStats(0);
+    frame->GetXaxis()->SetTitleSize(0.045);
+    frame->GetYaxis()->SetTitleSize(0.045);
+    frame->Draw();
+
+    const int palette[5] = {kRed + 1, kAzure + 1, kGreen + 2, kMagenta + 1, kBlack};
+    TLegend *leg = new TLegend(0.15, 0.13, 0.50, 0.30);
+    leg->SetBorderSize(0);
+    leg->SetFillStyle(0);
+    leg->SetTextSize(0.030);
+
+    std::vector<TGraph*> all_segments;
+    for (size_t k = 0; k < cl_targets.size(); ++k) {
+        TH2D *h = build_cell_field_th2d(bank, field[k], A, Form("cls_field_cl%zu", k),
+                                        ";;;log_{10}CL_{s} - log_{10}(1-CL)", band_upsample(bank), false);
+        auto segs = extract_contour_graphs(h, 0.0);
+        delete h;
+        if (segs.empty()) {
+            log<LOG_WARNING>(L"%1% || no CLs = %2% boundary in the scanned region at CL = %3%.")
+                % __func__ % (1.0f - cl_targets[k]) % cl_targets[k];
+            continue;
+        }
+        for (TGraph *g : segs) {
+            g->SetLineColor(palette[k % 5]);
+            g->SetLineWidth(3);
+            g->Draw("L SAME");
+            all_segments.push_back(g);
+        }
+        leg->AddEntry(segs.front(), Form("CL_{s} %.1f%% exclusion", cl_targets[k] * 100.0f), "l");
+    }
+    leg->Draw();
+
+    drawVersionWatermark(&c);
+    c.Print(filename.c_str());
+    log<LOG_INFO>(L"%1% || freq-cls observed contour PDF written to %2%.") % __func__ % filename.c_str();
+    for (TGraph *g : all_segments) delete g;
+}
+
+void plot_cls_cell_distributions_pdf(
+    const PEBank &bank,
+    const ClsTables &tables,
+    const std::vector<float> &dchi2_obs,
+    const std::vector<ClsValue> &values,
+    const std::vector<int> &cells,
+    const std::string &filename,
+    const std::string &xlabel,
+    const std::string &ylabel,
+    bool xlog_axis, bool ylog_axis)
+{
+    if (cells.empty()) {
+        log<LOG_INFO>(L"%1% || no cells to draw for %2%.") % __func__ % filename.c_str();
+        return;
+    }
+    TCanvas c("cls_cells", "freq-cls per-cell distributions", 900, 700);
+    c.Print((filename + "[").c_str(), "pdf");
+    int pages = 0;
+    for (int idx : cells) {
+        const auto &alt = tables.alt[(size_t)idx];
+        const auto &nul = tables.null[(size_t)idx];
+        if (alt.empty() || nul.empty()) continue;
+        const float obs = dchi2_obs[(size_t)idx];
+        float lo = std::min({alt.front(), nul.front(), obs});
+        float hi = std::max({alt.back(),  nul.back(),  obs});
+        if (hi <= lo) hi = lo + 1.0f;
+        const float pad = 0.05f * (hi - lo);
+        lo -= pad; hi += pad;
+        const int nb = std::max(30, std::min(120, (int)std::sqrt((double)std::max(alt.size(), nul.size())) * 3));
+
+        c.Clear();
+        c.SetLeftMargin(0.12);
+        c.SetRightMargin(0.04);
+        TH1F *h_null = new TH1F(Form("cls_null_%d", idx),
+                                ";#Delta#chi^{2} = #chi^{2}_{4#nu} - #chi^{2}_{3#nu};fraction of toys", nb, lo, hi);
+        TH1F *h_alt  = new TH1F(Form("cls_alt_%d", idx), "", nb, lo, hi);
+        for (float v : nul) h_null->Fill(v);
+        for (float v : alt) h_alt->Fill(v);
+        h_null->Scale(1.0 / (double)nul.size());
+        h_alt ->Scale(1.0 / (double)alt.size());
+        h_null->SetLineColor(kAzure + 2);
+        h_null->SetFillColorAlpha(kAzure + 1, 0.30f);
+        h_alt ->SetLineColor(kRed + 1);
+        h_alt ->SetFillColorAlpha(kRed + 1, 0.30f);
+        h_null->SetStats(0);
+        h_null->SetMaximum(1.25 * std::max(h_null->GetMaximum(), h_alt->GetMaximum()));
+        h_null->Draw("HIST");
+        h_alt->Draw("HIST SAME");
+        TLine *l_obs = new TLine(obs, 0.0, obs, h_null->GetMaximum());
+        l_obs->SetLineColor(kBlack);
+        l_obs->SetLineWidth(3);
+        l_obs->Draw();
+
+        const ClsValue &v = values[(size_t)idx];
+        const float xphys = xlog_axis ? std::pow(10.0f, bank.cell_center_x[(size_t)idx]) : bank.cell_center_x[(size_t)idx];
+        const float yphys = ylog_axis ? std::pow(10.0f, bank.cell_center_y[(size_t)idx]) : bank.cell_center_y[(size_t)idx];
+        TLegend *leg = new TLegend(0.50, 0.62, 0.95, 0.93);
+        leg->SetBorderSize(0);
+        leg->SetFillStyle(0);
+        leg->SetTextSize(0.030);
+        leg->SetHeader(Form("%s = %.4g, %s = %.4g", xlabel.c_str(), xphys, ylabel.c_str(), yphys), "L");
+        leg->AddEntry(h_null, Form("3#nu toys (N = %d), p_{0} = %.3f", v.n_null, v.p0), "f");
+        leg->AddEntry(h_alt,  Form("4#nu toys (N = %d), p_{1} = %.3g", v.n_alt, v.p1), "f");
+        leg->AddEntry(l_obs,  Form("observed, CL_{s} = %.3g #pm %.2g", v.cls, v.cls_err), "l");
+        leg->Draw();
+
+        drawVersionWatermark(&c);
+        c.Print(filename.c_str(), "pdf");
+        ++pages;
+    }
+    c.Print((filename + "]").c_str(), "pdf");
+    log<LOG_INFO>(L"%1% || wrote %2% (%3% cells).") % __func__ % filename.c_str() % pages;
+}
+
+void save_cls_observed_root(
+    const PEBank &bank,
+    const AsimovObs &obs,
+    const ClsTables &tables,
+    const std::vector<ClsValue> &values,
+    const std::vector<float> &cl_targets,
+    const std::vector<std::vector<float>> &field,
+    const std::string &filename,
+    bool xlog_axis, bool ylog_axis)
+{
+    TFile fout(filename.c_str(), "RECREATE");
+    if (fout.IsZombie()) {
+        log<LOG_ERROR>(L"%1% || could not open %2%.") % __func__ % filename.c_str();
+        return;
+    }
+    AxisXform A{bank.x_lo, bank.x_hi, bank.y_lo, bank.y_hi,
+                bank.finest_nx, bank.finest_ny, xlog_axis, ylog_axis};
+
+    TTree t("cells", "freq-cls per-cell results");
+    int   cell_idx = 0, i_bl = 0, j_bl = 0, level = 0, step = 0, n_alt = 0, n_null = 0, beyond_null = 0;
+    float x_phys = 0, y_phys = 0, dchi2_obs = 0, chi2_4nu = 0, p0 = 0, p1 = 0, cls = 0, cls_err = 0;
+    float chi2_3nu = obs.chi2_osc_global;
+    float mean_alt = 0, mean_null = 0, median_alt = 0, median_null = 0, sd_alt = 0, sd_null = 0;
+    t.Branch("cell_idx", &cell_idx);
+    t.Branch("i_bl", &i_bl);
+    t.Branch("j_bl", &j_bl);
+    t.Branch("level", &level);
+    t.Branch("step", &step);
+    t.Branch("x_phys", &x_phys);
+    t.Branch("y_phys", &y_phys);
+    t.Branch("dchi2_obs", &dchi2_obs);
+    t.Branch("chi2_4nu", &chi2_4nu);
+    t.Branch("chi2_3nu", &chi2_3nu);
+    t.Branch("p0", &p0);
+    t.Branch("p1", &p1);
+    t.Branch("cls", &cls);
+    t.Branch("cls_err", &cls_err);
+    t.Branch("n_alt", &n_alt);
+    t.Branch("n_null", &n_null);
+    t.Branch("beyond_null", &beyond_null);
+    // The toy distributions' centres: for a statistic linear in the data they are
+    // -/+ the Asimov delta chi^2, which is what Gaussian CLs assumes.
+    t.Branch("mean_alt", &mean_alt);
+    t.Branch("mean_null", &mean_null);
+    t.Branch("median_alt", &median_alt);
+    t.Branch("median_null", &median_null);
+    t.Branch("sd_alt", &sd_alt);   // Gaussian CLs assumes 2 sqrt(|delta chi^2 Asimov|) for both
+    t.Branch("sd_null", &sd_null);
+    std::vector<int> verdict(cl_targets.size(), -1); // 1 = excluded, 0 = allowed, -1 = undecidable
+    for (size_t k = 0; k < cl_targets.size(); ++k)
+        t.Branch(Form("excluded_cl_%.4f", cl_targets[k]), &verdict[k]);
+
+    for (int idx = 0; idx < bank.n_cells; ++idx) {
+        const ClsValue &v = values[(size_t)idx];
+        cell_idx = idx;
+        i_bl  = bank.cell_i_bl[(size_t)idx];
+        j_bl  = bank.cell_j_bl[(size_t)idx];
+        level = bank.cell_level[(size_t)idx];
+        step  = bank.cell_step[(size_t)idx];
+        x_phys = xlog_axis ? std::pow(10.0f, bank.cell_center_x[(size_t)idx]) : bank.cell_center_x[(size_t)idx];
+        y_phys = ylog_axis ? std::pow(10.0f, bank.cell_center_y[(size_t)idx]) : bank.cell_center_y[(size_t)idx];
+        dchi2_obs = obs.dchi2_obs[(size_t)idx];
+        chi2_4nu  = obs.chi2_syst[(size_t)idx];
+        p0 = v.p0; p1 = v.p1; cls = v.cls; cls_err = v.cls_err;
+        n_alt = v.n_alt; n_null = v.n_null; beyond_null = v.beyond_null ? 1 : 0;
+        auto centre = [](const std::vector<float> &x, float &mean, float &median, float &sd) {
+            mean = median = sd = 0.0f;
+            if (x.empty()) return;
+            double sum = 0.0, sum2 = 0.0;
+            for (float v : x) { sum += v; sum2 += (double)v * v; }
+            const double m = sum / (double)x.size();
+            mean = (float)m;
+            sd = (float)std::sqrt(std::max(0.0, sum2 / (double)x.size() - m * m));
+            median = x[x.size() / 2]; // ascending
+        };
+        centre(tables.alt[(size_t)idx], mean_alt, median_alt, sd_alt);
+        centre(tables.null[(size_t)idx], mean_null, median_null, sd_null);
+        for (size_t k = 0; k < cl_targets.size(); ++k)
+            verdict[k] = !v.decidable ? -1 : (v.cls <= 1.0f - cl_targets[k] ? 1 : 0);
+        t.Fill();
+    }
+    t.Write();
+
+    for (size_t k = 0; k < cl_targets.size() && k < field.size(); ++k) {
+        TH2D *h = build_cell_field_th2d(bank, field[k], A, Form("cls_field_cl_%.4f", cl_targets[k]),
+                                        ";;;log_{10}CL_{s} - log_{10}(1-CL)", band_upsample(bank), false);
+        h->Write();
+        auto segs = extract_contour_graphs(h, 0.0);
+        for (size_t s = 0; s < segs.size(); ++s) {
+            segs[s]->SetName(Form("observed_cl_%.4f_seg%zu", cl_targets[k], s));
+            segs[s]->Write();
+        }
+        for (TGraph *g : segs) delete g;
+        delete h;
+    }
+    fout.Close();
+    log<LOG_INFO>(L"%1% || freq-cls observed ROOT artifact written to %2%.") % __func__ % filename.c_str();
 }
 
 // Save brazil-band artifacts to a ROOT file:

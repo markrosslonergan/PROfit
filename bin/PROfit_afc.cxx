@@ -1,22 +1,37 @@
 #include "PROfit_common.h"
 
-void run_afc(const PROconfig &config, const PROpeller &prop, PROmetric &metric, const PROdata &data, const Eigen::VectorXf &fakeDataParams, const PROfitterConfig &fitConfig, const PROfitterConfig &scanFitConfig, const PROpt &options, PROseed &myseed) {
+// fc-adaptive and freq-cls drive the same adaptive pipeline (mesh, per-cell toy
+// bank, throw archive, merges); only the test statistic and the stage names differ.
+static void run_adaptive(const PROconfig &config, const PROpeller &prop, PROmetric &metric, const PROdata &data, const Eigen::VectorXf &fakeDataParams, const PROfitterConfig &fitConfig, const PROfitterConfig &scanFitConfig, const PROpt &options, PROseed &myseed, bool cls) {
+    using PROfit::AdaptiveFCMode;
+    const char *command = cls ? "freq-cls" : "fc-adaptive";
+    CLI::App *cmd = cls ? options.cls_command : options.afc_command;
+    const std::string &mode_str = cls ? options.cls_mode_str : options.afc_mode_str;
+
+    // freq-cls names: observed = asimov (classify the data), null-throws = brazil
+    // (toys at the null), merge-null = merge-brazil, band-cleanup = brazil-cleanup.
+    const std::map<std::string, AdaptiveFCMode> modes = cls
+        ? std::map<std::string, AdaptiveFCMode>{
+            {"build-mesh", AdaptiveFCMode::BuildMesh}, {"init-bank", AdaptiveFCMode::InitBank},
+            {"print-bank", AdaptiveFCMode::PrintBank}, {"observed", AdaptiveFCMode::Asimov},
+            {"null-throws", AdaptiveFCMode::Brazil}, {"merge-mesh", AdaptiveFCMode::MergeMesh},
+            {"merge-bank", AdaptiveFCMode::MergeBank}, {"merge-null", AdaptiveFCMode::MergeBrazil},
+            {"band-cleanup", AdaptiveFCMode::BrazilCleanup}, {"print-mesh", AdaptiveFCMode::PrintMesh}}
+        : std::map<std::string, AdaptiveFCMode>{
+            {"build-mesh", AdaptiveFCMode::BuildMesh}, {"init-bank", AdaptiveFCMode::InitBank},
+            {"print-bank", AdaptiveFCMode::PrintBank}, {"asimov", AdaptiveFCMode::Asimov},
+            {"brazil", AdaptiveFCMode::Brazil}, {"merge-mesh", AdaptiveFCMode::MergeMesh},
+            {"merge-bank", AdaptiveFCMode::MergeBank}, {"merge-brazil", AdaptiveFCMode::MergeBrazil},
+            {"brazil-cleanup", AdaptiveFCMode::BrazilCleanup}, {"print-mesh", AdaptiveFCMode::PrintMesh}};
     PROfit::AdaptiveFCConfig acfg;
-    if      (options.afc_mode_str == "build-mesh") acfg.mode = PROfit::AdaptiveFCMode::BuildMesh;
-    else if (options.afc_mode_str == "init-bank")  acfg.mode = PROfit::AdaptiveFCMode::InitBank;
-    else if (options.afc_mode_str == "print-bank") acfg.mode = PROfit::AdaptiveFCMode::PrintBank;
-    else if (options.afc_mode_str == "asimov")     acfg.mode = PROfit::AdaptiveFCMode::Asimov;
-    else if (options.afc_mode_str == "brazil")     acfg.mode = PROfit::AdaptiveFCMode::Brazil;
-    else if (options.afc_mode_str == "merge-mesh") acfg.mode = PROfit::AdaptiveFCMode::MergeMesh;
-    else if (options.afc_mode_str == "merge-bank") acfg.mode = PROfit::AdaptiveFCMode::MergeBank;
-    else if (options.afc_mode_str == "merge-brazil") acfg.mode = PROfit::AdaptiveFCMode::MergeBrazil;
-    else if (options.afc_mode_str == "brazil-cleanup") acfg.mode = PROfit::AdaptiveFCMode::BrazilCleanup;
-    else if (options.afc_mode_str == "print-mesh") acfg.mode = PROfit::AdaptiveFCMode::PrintMesh;
-    else {
+    const auto mode_it = modes.find(mode_str);
+    if (mode_it == modes.end()) {
         // The CLI already restricts --mode; this guards any other caller.
-        log<LOG_ERROR>(L"%1% || fc-adaptive: unknown --mode '%2%'.") % __func__ % options.afc_mode_str.c_str();
+        log<LOG_ERROR>(L"%1% || %2%: unknown --mode '%3%'.") % __func__ % command % mode_str.c_str();
         exit(EXIT_FAILURE);
     }
+    acfg.mode = mode_it->second;
+    acfg.statistic = cls ? PROfit::AFCStatistic::CLs : PROfit::AFCStatistic::FC;
     acfg.n_throws = options.afc_n_throws;
     if (options.afc_prepass_initial.size() == 1) {
         acfg.prepass_amr_initial_x = options.afc_prepass_initial[0];
@@ -27,18 +42,21 @@ void run_afc(const PROconfig &config, const PROpeller &prop, PROmetric &metric, 
     }
     acfg.prepass_amr_levels    = options.afc_prepass_levels;
     acfg.prepass_delta_widen   = options.afc_prepass_delta;
-    acfg.prepass_contour_levels = options.afc_prepass_contour_levels;
+    acfg.prepass_contour_levels = cls ? options.cls_prepass_contour_levels : options.afc_prepass_contour_levels;
     acfg.p_thresh        = options.afc_p_thresh;
     acfg.baseline_level  = options.afc_baseline_level;
     acfg.stat_only_throws = options.afc_stat_only_throws;
     acfg.xvar = options.afc_xvar;
     acfg.yvar = options.afc_yvar;
-    acfg.xvar_explicit = options.afc_command->get_option("--xvar")->count() > 0;
-    acfg.yvar_explicit = options.afc_command->get_option("--yvar")->count() > 0;
+    acfg.xvar_explicit = cmd->get_option("--xvar")->count() > 0;
+    acfg.yvar_explicit = cmd->get_option("--yvar")->count() > 0;
     acfg.phys_lb = metric.GetModel().lb;
     acfg.phys_ub = metric.GetModel().ub;
-    acfg.legacy_nuisance_pin = options.afc_legacy_nuisance_pin;
-    acfg.profile_params = options.afc_profile_params;
+    if (!cls) {
+        acfg.legacy_nuisance_pin = options.afc_legacy_nuisance_pin;
+        acfg.profile_params = options.afc_profile_params;
+    }
+    acfg.cls_null_point = options.cls_null_point;
     acfg.force = options.force;
     acfg.data_fitconfig = fitConfig;
     acfg.x_lo = options.afc_xlo; acfg.x_hi = options.afc_xhi;
@@ -48,22 +66,31 @@ void run_afc(const PROconfig &config, const PROpeller &prop, PROmetric &metric, 
     acfg.chi2 = options.chi2;
     acfg.binned = !options.eventbyevent;
     acfg.shape_only = options.shapeonly;
-    acfg.cl_targets = options.afc_cl_targets;
+    acfg.cl_targets = cls ? options.cls_cl_targets : options.afc_cl_targets;
     acfg.wilson_eps = options.afc_wilson_eps;
     acfg.n_pe_min = options.afc_n_pe_min;
     acfg.n_pe_max = options.afc_n_pe_max;
     acfg.update_layer = options.afc_update_layer;
     acfg.only_layer = options.afc_only_layer;
-    acfg.n_brazil_throws = options.afc_n_brazil_throws;
+    acfg.n_brazil_throws = cls ? options.cls_n_null_throws : options.afc_n_brazil_throws;
     acfg.band_flag = options.afc_flag;
-    if (!options.afc_flag.empty() && acfg.mode != PROfit::AdaptiveFCMode::Brazil
-        && acfg.mode != PROfit::AdaptiveFCMode::MergeBrazil) {
-        log<LOG_WARNING>(L"%1% || fc-adaptive: --flag %2% only styles the brazil / merge-brazil band PDF; ignored for --mode %3%.")
-            % __func__ % options.afc_flag.c_str() % options.afc_mode_str.c_str();
+    const bool draws_band = acfg.mode == AdaptiveFCMode::Brazil || acfg.mode == AdaptiveFCMode::MergeBrazil
+                         || (cls && acfg.mode == AdaptiveFCMode::Asimov);
+    if (!options.afc_flag.empty() && !draws_band) {
+        log<LOG_WARNING>(L"%1% || %2%: --flag %3% only styles the band PDF; ignored for --mode %4%.")
+            % __func__ % command % options.afc_flag.c_str() % mode_str.c_str();
     }
     acfg.roi_band = options.afc_roi_band;
     acfg.cleanup_quantiles = options.afc_cleanup_quantiles;
     acfg.cleanup_halo      = options.afc_cleanup_halo;
+    if (cls) {
+        for (float cl : acfg.cl_targets) {
+            if (!(cl > 0.0f && cl < 1.0f)) {
+                log<LOG_ERROR>(L"%1% || freq-cls: --cl takes fractions in (0, 1), e.g. 0.95; got %2%.") % __func__ % cl;
+                exit(EXIT_FAILURE);
+            }
+        }
+    }
 
     // Expand --merge-input entries: each may be a literal filename or a
     // glob pattern (quoted through the shell, e.g. 'run*_mesh.bin').
@@ -90,8 +117,8 @@ void run_afc(const PROconfig &config, const PROpeller &prop, PROmetric &metric, 
         acfg.merge_inputs = std::move(uniq);
     }
     if (!acfg.merge_inputs.empty()) {
-        log<LOG_INFO>(L"%1% || fc-adaptive: %2% merge input(s) after glob expansion.")
-            % __func__ % (int)acfg.merge_inputs.size();
+        log<LOG_INFO>(L"%1% || %2%: %3% merge input(s) after glob expansion.")
+            % __func__ % command % (int)acfg.merge_inputs.size();
     }
 
     // Outer "AFC throws" bar is only meaningful for build-mesh (the prepass
@@ -102,7 +129,7 @@ void run_afc(const PROconfig &config, const PROpeller &prop, PROmetric &metric, 
     // the real bar and looks like overcounting. So: skip display for
     // non-BuildMesh and skip the round-up at finish.
     const bool needs_outer_throws_bar =
-        (acfg.mode == PROfit::AdaptiveFCMode::BuildMesh);
+        (acfg.mode == AdaptiveFCMode::BuildMesh);
     std::vector<std::pair<int, std::string>> afc_PB_configs;
     afc_PB_configs.push_back({
         needs_outer_throws_bar ? acfg.n_throws : 1,
@@ -119,17 +146,25 @@ void run_afc(const PROconfig &config, const PROpeller &prop, PROmetric &metric, 
 
     if (needs_outer_throws_bar) afc_progress.finish_all();
     else                         afc_progress.finish_all(false);
-    log<LOG_INFO>(L"%1% || fc-adaptive done: throws=%2%, meta_cells=%3% (baseline=%4%, refined=%5%), "
-                  L"diag=%6%, bank=%7% (pes=%8%, mean/cell=%9%, topped_up=%10%, capped=%11%).")
-        % __func__ % ares.n_throws_done % ares.n_meta_cells
+    log<LOG_INFO>(L"%1% || %2% done: throws=%3%, meta_cells=%4% (baseline=%5%, refined=%6%), "
+                  L"diag=%7%, bank=%8% (pes=%9%, mean/cell=%10%, topped_up=%11%, capped=%12%).")
+        % __func__ % command % ares.n_throws_done % ares.n_meta_cells
         % ares.n_baseline_cells % ares.n_refined_cells % ares.diag_root_path.c_str()
         % (ares.bank_path.empty() ? "<not written>" : ares.bank_path.c_str())
         % (int64_t)ares.total_pes_generated % ares.mean_pes_per_cell
         % ares.cells_topped_up % ares.cells_hit_n_pe_max;
 
     if (!ares.ok) {
-        log<LOG_ERROR>(L"%1% || fc-adaptive --mode %2% failed (see errors above).")
-            % __func__ % options.afc_mode_str.c_str();
+        log<LOG_ERROR>(L"%1% || %2% --mode %3% failed (see errors above).")
+            % __func__ % command % mode_str.c_str();
         exit(EXIT_FAILURE);
     }
+}
+
+void run_afc(const PROconfig &config, const PROpeller &prop, PROmetric &metric, const PROdata &data, const Eigen::VectorXf &fakeDataParams, const PROfitterConfig &fitConfig, const PROfitterConfig &scanFitConfig, const PROpt &options, PROseed &myseed) {
+    run_adaptive(config, prop, metric, data, fakeDataParams, fitConfig, scanFitConfig, options, myseed, false);
+}
+
+void run_cls(const PROconfig &config, const PROpeller &prop, PROmetric &metric, const PROdata &data, const Eigen::VectorXf &fakeDataParams, const PROfitterConfig &fitConfig, const PROfitterConfig &scanFitConfig, const PROpt &options, PROseed &myseed) {
+    run_adaptive(config, prop, metric, data, fakeDataParams, fitConfig, scanFitConfig, options, myseed, true);
 }

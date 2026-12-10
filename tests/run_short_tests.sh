@@ -1133,6 +1133,55 @@ COMMON=("${SAVED_COMMON[@]}")
 expect_fail t93aafcmodetypo fc-adaptive --mode init-bnak
 grep_check t93bafcmodemsg logs/t93aafcmodetypo.log "init-bnak" "the error names the bad --mode value"
 
+# --- 31. freq-cls: frequentist CLs on the adaptive machinery ---------------------------
+# The whole chain with splines (tiny budgets), then a closure on a statistic that is
+# linear in the data (pearson, covariance frozen at the null, no spline nuisances): there
+# the null toys must centre on +T and the toys at each cell on -T, T the Asimov
+# delta chi^2 of the cell (what Gaussian CLs assumes), and Asimov data must sit at p0 ~ 0.5.
+# observed needs >= 10 null throws, each one fit per cell: keep this mesh small.
+CLS=(freq-cls --throws 2 --prepass-amr-initial 3 3 --prepass-amr-levels 1
+     --p-thresh 0.33 --baseline-level 1 "${AXES[@]}")
+run_test_tag t94aclsmesh     t94cls --use-fake-data "${CLS[@]}" --mode build-mesh
+run_test_tag t94bclsbank     t94cls --use-fake-data "${CLS[@]}" --mode init-bank --n-pe-min 2 --n-pe-max 4
+run_test_tag t94cclsnull     t94cls --use-fake-data "${CLS[@]}" --mode null-throws --n-null-throws 10 --n-pe-min 2
+run_test_tag t94dclsobs      t94cls --use-fake-data "${CLS[@]}" --mode observed --n-pe-min 2
+run_test_tag t94eclsprint    t94cls --use-fake-data "${CLS[@]}" --mode print-bank
+cp "${TAG}_t94cls_mesh.bin" "${TAG}_t94clsm_mesh.bin" 2>/dev/null
+run_test_tag t94fclsmbank    t94clsm --use-fake-data "${CLS[@]}" --mode merge-bank --merge-input "${TAG}_t94cls_cls_bank.bin"
+run_test_tag t94gclsmnull    t94clsm --use-fake-data "${CLS[@]}" --mode merge-null --merge-input "${TAG}_t94cls_cls_null.bin" --n-pe-min 2
+# A changed null, an fc-adaptive stage on the CLs bank, a missing null archive, a
+# percentage --cl and a free non-axis physics parameter are all refused.
+expect_fail_tag t94iclsnullchg   t94cls --use-fake-data "${CLS[@]}" --mode observed --n-pe-min 2 --null dmsq 2
+expect_fail_tag t94jclsfcmix     t94clsm --use-fake-data "${AFC[@]}" --mode merge-bank --merge-input "${TAG}_t94cls_cls_bank.bin"
+cp "${TAG}_t94cls_mesh.bin" "${TAG}_t94clsn_mesh.bin" 2>/dev/null
+cp "${TAG}_t94cls_cls_bank.bin" "${TAG}_t94clsn_cls_bank.bin" 2>/dev/null
+expect_fail_tag t94kclsnonull    t94clsn --use-fake-data "${CLS[@]}" --mode observed --n-pe-min 2
+expect_fail_tag t94lclsclpct     t94cls --use-fake-data "${CLS[@]}" --mode observed --n-pe-min 2 --cl 95
+COMMON=(-x local_3p1.xml -t "${TAG}3p1" -n 1 -v 2 --seed 405 --preset fast)
+expect_fail t94mclsfreexi --use-fake-data freq-cls --throws 2 --prepass-amr-initial 3 3 --prepass-amr-levels 1 "${AX3[@]}" --mode build-mesh
+COMMON=("${SAVED_COMMON[@]}")
+
+LIN=(-c pearson --fixed-cov --syst-list MCStat)
+run_test_tag t95aclslinmesh  t95cls --use-fake-data "${LIN[@]}" "${CLS[@]}" --mode build-mesh
+run_test_tag t95bclslinbank  t95cls --use-fake-data "${LIN[@]}" "${CLS[@]}" --mode init-bank --n-pe-min 200 --n-pe-max 400
+run_test_tag t95cclslinnull  t95cls --use-fake-data "${LIN[@]}" "${CLS[@]}" --mode null-throws --n-null-throws 200 --n-pe-min 200
+run_test_tag t95dclslinobs   t95cls --use-fake-data "${LIN[@]}" "${CLS[@]}" --mode observed --n-pe-min 200
+# Cells with T > 2, within 4 sigma: toy means at -/+T (sigma = sd/sqrt(N)), the null width
+# at 2 sqrt(T) (relative sigma 1/sqrt(2N)), and the Asimov data's p0 at 1/2. The 4nu
+# width is not 2 sqrt(T): the data variance there is the 4nu prediction.
+if awk '!/^#/ && $3 > 2 { T=$3; n1=$8; n0=$9;
+          a=($10+T)*sqrt(n1)/$12; b=($11-T)*sqrt(n0)/$13; w=($13/(2*sqrt(T))-1)*sqrt(2*n0); c=($4-0.5)*sqrt(n0)/0.5;
+          if (a>4||a<-4||b>4||b<-4||w>4||w<-4||c>4||c<-4) bad++; n++ }
+        END { exit !(n > 0 && bad == 0) }' "${TAG}_t95cls_cls_observed.txt" 2>/dev/null; then
+    note "PASS  t95eclsclosure  (linear statistic: toys centre on -/+ the Asimov delta chi^2, null width 2 sqrt(T), Asimov p0 ~ 1/2)"
+    PASS=$((PASS+1))
+else
+    note "FAIL  t95eclsclosure  (toys off the Gaussian-CLs moments of a linear statistic; see ${TAG}_t95cls_cls_observed.txt)"
+    FAIL=$((FAIL+1))
+fi
+# The band from 200 null throws has contours to refine around.
+run_test_tag t95fclscleanup  t95cls --use-fake-data "${LIN[@]}" "${CLS[@]}" --mode band-cleanup --n-pe-min 200
+
 note "----------------------------------------------------------------------"
 note "RESULT: $PASS passed, $FAIL failed  (outputs in $RUNDIR)"
 exit "$FAIL"

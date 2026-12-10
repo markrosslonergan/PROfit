@@ -1,6 +1,6 @@
 ---
 name: using-profit
-description: Run, configure, debug and validate PROfit (the Elephant_Vanishes repo), the C++ neutrino-oscillation fitting framework for SBN/ICARUS/SBND and long-baseline studies. Covers the PROfit XML config, the `PROfit` CLI and its subcommands (process, plot, global, profile, surface, fc, fc-adaptive, PROjector, proletariat, scale-test), choosing metrics, covariance modes and fit presets, Feldman-Cousins and Brazil bands, reading outputs, the regression test suite, and the gotchas that silently give wrong answers. Use this skill whenever the user mentions PROfit, PROfit XML, `_prop.bin`/`_syst.bin` caches, `fc-adaptive`, PROjector, sterile-neutrino or 3+1 sensitivity contours made with PROfit, Δχ² surfaces/profiles from CAF ntuples, or asks to write or fix a PROfit config, run a PROfit fit, interpret PROfit output, or change PROfit source code — even if they don't name the skill.
+description: Run, configure, debug and validate PROfit (the Elephant_Vanishes repo), the C++ neutrino-oscillation fitting framework for SBN/ICARUS/SBND and long-baseline studies. Covers the PROfit XML config, the `PROfit` CLI and its subcommands (process, plot, global, profile, surface, fc, fc-adaptive, freq-cls, PROjector, proletariat, scale-test), choosing metrics, covariance modes and fit presets, Feldman-Cousins and Brazil bands, reading outputs, the regression test suite, and the gotchas that silently give wrong answers. Use this skill whenever the user mentions PROfit, PROfit XML, `_prop.bin`/`_syst.bin` caches, `fc-adaptive`, PROjector, sterile-neutrino or 3+1 sensitivity contours made with PROfit, Δχ² surfaces/profiles from CAF ntuples, or asks to write or fix a PROfit config, run a PROfit fit, interpret PROfit output, or change PROfit source code — even if they don't name the skill.
 ---
 
 # Using PROfit
@@ -41,7 +41,7 @@ verified when it isn't.
   | χ², gradients, ndf | `src/PROcovariance.cxx`, `src/PROmetrics/`, `inc/PROmetric.h` |
   | Models, tags, parameters, bounds, rules | `src/PROmodel.cxx`, `src/PROmodels/`, `inc/PROmodels/` |
   | Fitter, presets, fit options | `src/PROfitter.cxx`, `inc/PROfitter.h` |
-  | FC and fc-adaptive | `src/PROfc.cxx`, `bin/PROfit_fc.cxx`, `src/PROAdaptiveFC*.cxx` |
+  | FC, fc-adaptive and freq-cls | `src/PROfc.cxx`, `bin/PROfit_fc.cxx`, `bin/PROfit_afc.cxx`, `src/PROAdaptiveFC*.cxx` |
   | Plots, bands, pulls | `src/PROplot.cxx`, `inc/PROplot.h`, `src/PROpulls.cxx` |
 
 - **Or test it.** A few-second run on a small config (`-n 1 --seed N --preset fast`, an
@@ -129,6 +129,7 @@ PROfit -x cfg.xml -t TAG [GLOBAL OPTIONS] SUBCOMMAND [SUBCOMMAND OPTIONS]
 | 2D Wilks contour | `surface --xvar … --yvar … --surface-amr` | hundreds–thousands of fits |
 | FC critical value at one point | `-i … fc -u 1000` | (2 fits + harmonic Δm² scan) × universes |
 | FC-corrected contour / Brazil band | `fc-adaptive --mode build-mesh → init-bank → asimov → brazil` (publication + grid recipe: `references/workflows.md` §6.1) | the big one; grid jobs |
+| CLs exclusion (MicroBooNE frequentist CLs) + expected band | `freq-cls --mode build-mesh → init-bank → null-throws → observed` (`references/workflows.md` §6.2) | 2 nuisance-only fits per toy, no physics search; seconds with covariance-only systematics |
 | ND constraint as prior for FD | `--projector-prefit "_ND_" global`, then `--projector file.bin <any>` | 2 stages |
 | Sensitivity band (Wilks) | `surface … --brazil-band` | ~1000× a surface |
 | Grid submission | `proletariat --script worker.sh -N 500 --dry-run` | — |

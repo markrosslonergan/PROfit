@@ -198,6 +198,26 @@ is refused at once; older builds only warned and ran build-mesh, overwriting `TA
 | `--flag america\|ireland` | novelty band styling |
 | `--wilson-eps`, `--roi-band` | reserved, no effect |
 
+### `freq-cls`
+Frequentist CLs (MicroBooNE): per cell, Δχ² = χ²(cell) − χ²(null) with physics pinned in both
+and nuisances fitted; CLs = p1/p0, p1 = P(Δχ² ≥ obs | cell) from the bank, p0 = P(Δχ² ≥ obs |
+null) from the null throws; excluded when CLs ≤ 1 − CL. Same mesh/bank/merge machinery and
+options as fc-adaptive (axes, `--throws`, `--prepass-*`, `--p-thresh`, `--baseline-level`,
+`--n-pe-min/max`, `--update-*layer`, `--merge-input`, `--cleanup-*`, `--flag`), and the
+same `TAG_OUT_mesh.bin`; its bank and throws are separate files that fc-adaptive refuses.
+
+| Option | Meaning |
+|---|---|
+| `--mode` | `build-mesh` (prepass thrown at the null) \| `init-bank` (toys at each cell) \| `null-throws` (toys at the null; appends; writes the expected band) \| `observed` (classify the loaded data; needs bank + null throws) \| `print-bank` \| `merge-mesh` \| `merge-bank` \| `merge-null` \| `band-cleanup` \| `print-mesh` |
+| `--cl V…` [0.95] | fractions; values outside (0,1) refused |
+| `--n-null-throws N` [200] | null toys this run; each = 1 fit at the null + 1 per cell |
+| `--null NAME VALUE…` | null hypothesis, physical units; default = model defaults (no oscillation for SBL) |
+| `--prepass-contour-levels` [3 6 15] | Wilks levels for build-mesh (≈ the Gaussian-CLs band edges + 2) |
+
+Non-axis physics must be `--fix`'d. The bank records `-c`, `--shapeonly`, config, model, the
+null, the `--fix` values, axes, `--event-by-event` and the covariance options; every later
+stage refuses a mismatch.
+
 ### `mcmc` (work in progress — not for results)
 `--nchains N`, `--hmc` (experimental), `--vars` (ignored). Writes
 `TAG_OUT_PROMCMC_chains.root`. The post-fit MCMC inside `global`/`profile` is the
@@ -244,6 +264,7 @@ and nthread actually used. Example: `assets/run_card_example.toml`.
 | surface | `surface.txt` (dense) or `surface_amr.txt` + `amr_mesh.pdf` (AMR), `surf.root` (Δχ² TH2D + `BestFitTree`; with `--brazil-band` the TH2Ds `surf02 surf16 surf50 surf84 surf98` + `brazil_throw_surf_<i>`, nothing drawn), `surface.pdf`, `PROcurve.pdf` (curve mode, which exits before `global_fit.txt`), `statonly_surface.txt` (`--statonly`), `global_fit.txt` |
 | fc | `FC.root` (TTree + `fc_meta`), `FC.csv`, `FC_meta.txt` |
 | fc-adaptive | `mesh.bin`, `bank.bin`, `brazil.bin`, `brazil.root`, `cleanup_mesh.bin`, `afc_slice1.root` (build-mesh), `asimov_contours.root` (contour TGraphs + per-cell `cells` TTree, physical units), PDFs: `metamesh`, `throws`, `bank_summary`, `bank_per_cell`, `asimov_contour`, `asimov_verdict`, `brazil_band`, `bank_truth_<z>` / `asimov_zhat_<z>` (profile banks) |
+| freq-cls | `mesh.bin` (shared with fc-adaptive), `cls_bank.bin`, `cls_null.bin`, `cls_band.pdf/.root` (expected band), `cls_observed.pdf` (contour), `cls_observed_map.pdf`, `cls_band_observed.pdf` (band + observed), `cls_observed_cells.pdf` (toy distributions near the threshold), `cls_observed.root` (`cells` TTree: dchi2_obs, p0, p1, cls, cls_err, toy counts, means and widths) and `cls_observed.txt` (same, physical units), `cls_bank_summary.pdf`, `cls_bank_per_cell.pdf` |
 | PROjector stage 1 | `PROjector_constraint.bin` |
 | proletariat | `grid_dir.tar` in cwd |
 

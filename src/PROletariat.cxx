@@ -144,6 +144,7 @@ int PROletariat::Stage() {
         opts_.analysis_tag + "_overlap_data.bin",
         opts_.final_output_tag + "_mesh.bin",
         opts_.final_output_tag + "_bank.bin",
+        opts_.final_output_tag + "_cls_bank.bin",
     };
     for(const auto &f : auto_artifacts)
         if(AddInput(std::filesystem::current_path() / f, false)) return 1;

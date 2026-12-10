@@ -109,6 +109,8 @@ std::vector<std::vector<float>> pinned_cell_truths(const NuisanceSpec &spec,
                                                    const std::vector<float> &cell_x_model,
                                                    const std::vector<float> &cell_y_model);
 
+// null_phys (model space) switches every PE to the freq-cls statistic: the toy is
+// fitted with physics pinned at the cell and at the null, and no free-physics fit runs.
 void schedule_pes(const AdaptiveFCConfig &acfg,
                   const PROconfig &config,
                   const PROpeller &prop,
@@ -123,7 +125,8 @@ void schedule_pes(const AdaptiveFCConfig &acfg,
                   int nthreads,
                   MultiPROgressBar &progress,
                   int progress_bar_idx,
-                  AdaptiveFCResult &result_out);
+                  AdaptiveFCResult &result_out,
+                  const Eigen::VectorXf *null_phys = nullptr);
 
 // Observed Δχ² on a dataset at every meta-mesh cell.
 //
@@ -145,6 +148,9 @@ struct AsimovObs {
 // e.g. with the bank truths. snap_to_default: a profiled parameter the data
 // cannot see (pinning it at its default costs < 0.01 in chi^2) reports its
 // default rather than wherever the minimiser drifted; costs one more fit per cell.
+// reference_phys (freq-cls): chi2_osc_global becomes the fit with every physics
+// parameter pinned there (the null), so dchi2_obs is the CLs statistic
+// chi2(cell) - chi2(null). Not combinable with profiled parameters.
 AsimovObs compute_asimov_obs(
     const PROconfig &config,
     const PROpeller &prop,
@@ -165,7 +171,8 @@ AsimovObs compute_asimov_obs(
     const NuisanceSpec &spec,
     const std::vector<uint64_t> *cell_keys = nullptr,
     const std::vector<std::vector<float>> *cell_seed_phys = nullptr,
-    bool snap_to_default = false);
+    bool snap_to_default = false,
+    const Eigen::VectorXf *reference_phys = nullptr);
 
 // Per-cell, per-CL verdict map produced by classify_against_bank.
 struct CellVerdict {
@@ -186,6 +193,31 @@ std::vector<std::vector<CellVerdict>> classify_against_bank(
     const AsimovObs &obs,
     const std::vector<float> &cl_targets,
     int min_pes_for_decision);
+
+// freq-cls: per-cell CLs statistic samples, ascending. alt = the bank's toys at
+// the cell (4nu true), null = the null-throw archive at that cell (3nu true).
+struct ClsTables {
+    std::vector<std::vector<float>> alt;
+    std::vector<std::vector<float>> null;
+};
+ClsTables build_cls_tables(const PEBank &bank, const BrazilArchive *null_arc);
+
+// CLs of one cell at an observed statistic (MicroBooNE convention):
+// p1 = P(dchi2 >= obs | 4nu), p0 = P(dchi2 >= obs | 3nu), CLs = p1/p0, and the
+// cell is excluded at CL when CLs <= 1 - CL.
+struct ClsValue {
+    float p0 = 1.0f, p1 = 1.0f;
+    float cls = 1.0f;
+    float cls_err = 0.0f;     ///< Binomial error from the finite toy counts.
+    int   n_alt = 0, n_null = 0;
+    bool  decidable = false;  ///< Enough toys of both kinds.
+    bool  beyond_null = false; ///< Observed beyond every null toy (p0 = 0).
+};
+ClsValue cls_at(const ClsTables &T, int cell, float dchi2, int min_alt, int min_null);
+
+// Signed per-cell field whose zero is the CLs = 1 - CL boundary (negative = excluded),
+// log10(CLs) - log10(1 - CL); NaN where undecidable.
+float cls_contour_field(const ClsValue &v, float cl);
 
 // --------------------------------------------------------------------
 //  ROOT PDF / artifact output (src/PROAdaptiveFCplot.cxx)
@@ -304,7 +336,46 @@ void plot_brazil_band_pdf(
     float truth_y_phys,
     const std::vector<int> &n_throws_kept,     // [cl] throws entering the band
     const std::vector<int> &n_throws_dropped,  // [cl] closed-contour throws removed
-    const std::string &band_flag = "");        // flag-styled bands: "america", "ireland" ("" = standard)
+    const std::string &band_flag = "",         // flag-styled bands: "america", "ireland" ("" = standard)
+    const std::vector<std::vector<float>> *observed_field = nullptr, // [cl][cell] signed field, NaN = skip; its zero is drawn as "Observed"
+    bool cls_labels = false);                  // freq-cls wording: CL_s header, "Median expected exclusion"
+
+// freq-cls observed exclusion: one contour per CL at the zero of a per-cell
+// signed field ([cl][cell], NaN = undecidable), IDW-interpolated like the band.
+void plot_cls_contour_pdf(
+    const PEBank &bank,
+    const std::vector<std::vector<float>> &field,
+    const std::vector<float> &cl_targets,
+    const std::string &filename,
+    const std::string &xlabel,
+    const std::string &ylabel,
+    bool logx, bool logy,
+    bool xlog_axis, bool ylog_axis);
+
+// One page per listed cell: the CLs statistic under 3nu (null throws) and 4nu
+// (bank), the observed value, and p0, p1, CLs.
+void plot_cls_cell_distributions_pdf(
+    const PEBank &bank,
+    const ClsTables &tables,
+    const std::vector<float> &dchi2_obs,
+    const std::vector<ClsValue> &values,
+    const std::vector<int> &cells,
+    const std::string &filename,
+    const std::string &xlabel,
+    const std::string &ylabel,
+    bool xlog_axis, bool ylog_axis);
+
+// Per-cell TTree (statistic, p0, p1, CLs and its error, toy counts, mean and
+// median of both toy families, verdict per CL) plus the observed contour TGraphs per CL.
+void save_cls_observed_root(
+    const PEBank &bank,
+    const AsimovObs &obs,
+    const ClsTables &tables,
+    const std::vector<ClsValue> &values,
+    const std::vector<float> &cl_targets,
+    const std::vector<std::vector<float>> &field,
+    const std::string &filename,
+    bool xlog_axis, bool ylog_axis);
 
 void save_brazil_root(
     const PEBank &bank,
