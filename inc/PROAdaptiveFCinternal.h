@@ -215,11 +215,16 @@ struct ClsValue {
     int   n_alt = 0, n_null = 0;
     bool  decidable = false;  ///< Enough toys of both kinds.
     bool  beyond_null = false; ///< Observed beyond every null toy (k0 = 0).
+    bool  beyond_alt = false;  ///< Observed beyond every 4nu toy (k1 = 0): cls is then only an upper bound.
 };
 ClsValue cls_at(const ClsTables &T, int cell, float dchi2, int min_alt, int min_null);
 
-// 1 = excluded at CL, 0 = allowed, -1 = undecidable: too few toys, or beyond every
-// null toy with p1 <= 1 - CL (then only CLs >= p1 is known, which cannot exclude).
+// 1 = excluded at CL, 0 = allowed, -1 = undecidable. The counts cannot separate a
+// cell without sensitivity (true CLs ~ 1) from a very sensitive one (true CLs ~ 0)
+// when the data lie beyond every toy of one kind, so:
+//  - beyond every null toy: allowed if p1 > 1 - CL (CLs >= p1), else undecidable;
+//  - beyond every 4nu toy: excluded if even p1 = 1/(n1+1) gives CLs <= 1 - CL, else
+//    undecidable (never allowed: the true p1 may be far smaller).
 int cls_verdict(const ClsValue &v, float cl);
 
 // Signed per-cell field whose zero is the CLs = 1 - CL boundary (negative = excluded),

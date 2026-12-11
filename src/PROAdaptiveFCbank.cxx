@@ -1163,6 +1163,7 @@ ClsValue cls_at(const ClsTables &T, int cell, float dchi2, int min_alt, int min_
     const double p1 = (k1 + 1.0) / (n1 + 1.0), p0 = k0 / n0;
     v.p1 = (float)p1;
     v.p0 = (float)p0;
+    v.beyond_alt = k1 == 0.0;
     const double s1 = std::sqrt(p1 * (1.0 - p1) / n1);
     if (k0 == 0.0) {
         // Beyond every null toy: CLs is unknown. Only CLs >= p1 is (p0 <= 1), see cls_verdict.
@@ -1183,7 +1184,8 @@ int cls_verdict(const ClsValue &v, float cl)
     if (!v.decidable) return -1;
     const float alpha = 1.0f - cl;
     if (v.beyond_null) return v.p1 > alpha ? 0 : -1;
-    return v.cls <= alpha ? 1 : 0;
+    if (v.cls <= alpha) return 1;
+    return v.beyond_alt ? -1 : 0;
 }
 
 float cls_contour_field(const ClsValue &v, float cl)

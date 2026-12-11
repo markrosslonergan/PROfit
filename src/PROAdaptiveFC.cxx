@@ -289,6 +289,10 @@ static BrazilAggregation aggregate_cls_throws(
         decidable[(size_t)c] = (int)tables.alt[(size_t)c].size() >= min_alt
                             && (int)tables.null[(size_t)c].size() >= min_null;
 
+    // [t][cl][cell]: 1 where the throw's verdict is decided (see cls_verdict).
+    std::vector<std::vector<std::vector<uint8_t>>> decided(
+        (size_t)n_total,
+        std::vector<std::vector<uint8_t>>((size_t)n_cl, std::vector<uint8_t>((size_t)n_cells, 0)));
     std::atomic<int> next_throw{0};
     auto worker = [&]() {
         while (true) {
@@ -297,10 +301,12 @@ static BrazilAggregation aggregate_cls_throws(
             const auto &dchi2 = arc.per_throw_dchi2[(size_t)t];
             for (int c = 0; c < n_cells; ++c) {
                 if (!decidable[(size_t)c]) continue;
-                // The throw is in its own null sample, so k0 >= 1 and the verdict is never undecidable here.
                 const ClsValue v = cls_at(tables, c, dchi2[(size_t)c], min_alt, min_null);
-                for (int k = 0; k < n_cl; ++k)
-                    agg.per_throw_verdicts[(size_t)t][(size_t)k][(size_t)c] = cls_verdict(v, cl_targets[(size_t)k]) == 1 ? 0 : 1;
+                for (int k = 0; k < n_cl; ++k) {
+                    const int verdict = cls_verdict(v, cl_targets[(size_t)k]);
+                    agg.per_throw_verdicts[(size_t)t][(size_t)k][(size_t)c] = verdict == 1 ? 0 : 1;
+                    decided[(size_t)t][(size_t)k][(size_t)c] = verdict >= 0 ? 1 : 0;
+                }
             }
         }
     };
@@ -314,14 +320,24 @@ static BrazilAggregation aggregate_cls_throws(
     agg.n_dropped_per_cl.assign((size_t)n_cl, 0);
     agg.inclusion_frac.assign((size_t)n_cl, std::vector<float>((size_t)n_cells, kUndecidedSentinel));
     const int n_undecidable = n_cells - (int)std::count(decidable.begin(), decidable.end(), (uint8_t)1);
+    // A throw whose verdict at a cell is undecidable is left out of that cell's fraction.
+    int n_undecided_verdicts = 0;
     for (int k = 0; k < n_cl; ++k) {
         for (int c = 0; c < n_cells; ++c) {
             if (!decidable[(size_t)c] || n_total == 0) continue;
-            int n_in = 0;
-            for (int t = 0; t < n_total; ++t) n_in += agg.per_throw_verdicts[(size_t)t][(size_t)k][(size_t)c];
-            agg.inclusion_frac[(size_t)k][(size_t)c] = (float)n_in / (float)n_total;
+            int n_in = 0, n_dec = 0;
+            for (int t = 0; t < n_total; ++t) {
+                if (!decided[(size_t)t][(size_t)k][(size_t)c]) { ++n_undecided_verdicts; continue; }
+                ++n_dec;
+                n_in += agg.per_throw_verdicts[(size_t)t][(size_t)k][(size_t)c];
+            }
+            if (n_dec > 0) agg.inclusion_frac[(size_t)k][(size_t)c] = (float)n_in / (float)n_dec;
         }
     }
+    if (n_undecided_verdicts > 0)
+        log<LOG_INFO>(L"%1% || freq-cls band: %2% (throw, cell, CL) verdicts undecidable (beyond every 4nu toy with "
+                      L"too few toys to exclude) and left out of their cell's fraction.")
+            % __func__ % n_undecided_verdicts;
     log<LOG_INFO>(L"%1% || freq-cls band: %2% null throws, %3% / %4% cells undecidable (fewer than %5% bank toys "
                   L"or %6% null throws).")
         % __func__ % n_total % n_undecidable % n_cells % min_alt % min_null;
@@ -1222,7 +1238,7 @@ AdaptiveFCResult run_adaptive_fc(
             if (values[(size_t)c].decidable)
                 log_cls[(size_t)c] = std::log10(std::max(values[(size_t)c].beyond_null ? values[(size_t)c].p1
                                                                                          : values[(size_t)c].cls, 1e-4f));
-        plot_cell_value_map_pdf(bank, log_cls, "Observed CL_{s} (beyond all null toys: p_{1}, a lower bound; undecidable: 0)",
+        plot_cell_value_map_pdf(bank, log_cls, "Observed CL_{s} (beyond all 3#nu toys: lower bound p_{1}; beyond all 4#nu toys: upper bound; too few toys: 0)",
                                 acfg.output_tag + "_cls_observed_map.pdf", xlabel, ylabel, "log_{10} CL_{s}",
                                 acfg.logx, acfg.logy, xlog_axis, ylog_axis);
         save_cls_observed_root(bank, obs, tables, values, acfg.cl_targets, field,
@@ -1281,7 +1297,7 @@ AdaptiveFCResult run_adaptive_fc(
             std::vector<std::pair<float, int>> near;
             for (int c = 0; c < bank.n_cells; ++c) {
                 const auto &v = values[(size_t)c];
-                if (!v.decidable || v.beyond_null) continue;
+                if (!v.decidable || v.beyond_null || v.beyond_alt) continue;
                 const float d = std::abs(std::log10(std::max(v.cls, 1e-6f)) - std::log10(alpha));
                 if (d < std::log10(3.0f)) near.emplace_back(d, c);
             }
@@ -1307,7 +1323,7 @@ AdaptiveFCResult run_adaptive_fc(
                 const int verdict = cls_verdict(v, acfg.cl_targets[k]);
                 if (verdict < 0) { ++n_und; continue; }
                 if (verdict == 1) ++n_ex; else ++n_ok;
-                if (!v.beyond_null && std::abs(v.cls - alpha) < 2.0f * v.cls_err) ++n_marginal;
+                if (!v.beyond_null && !v.beyond_alt && std::abs(v.cls - alpha) < 2.0f * v.cls_err) ++n_marginal;
             }
             log<LOG_INFO>(L"%1% || observed CLs %2%%%: excluded=%3%, allowed=%4%, undecidable=%5%; %6% decided cells "
                           L"lie within 2 sigma (toy statistics) of CLs = %7% -- top up the bank there if they matter.")

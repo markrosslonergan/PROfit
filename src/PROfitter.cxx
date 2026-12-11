@@ -381,7 +381,60 @@ float PROfitter::Fit(PROmetric &metric, const Eigen::VectorXf &seed_pt ) {
 
 }
 
+// A model constraint (e.g. 3+1 unitarity) makes the metric return 1e10 outside the
+// allowed region: a cliff L-BFGS-B's line search backs off from, so a minimum on the
+// edge was missed by a random distance. With exactly one free physics parameter the
+// allowed region along it is an interval; its ends (found by bisecting the constraint)
+// become that parameter's box, so an edge minimum lands on the bound.
+static void narrow_to_constraint(const PROmodel &model, Eigen::VectorXf &lb, Eigen::VectorXf &ub)
+{
+    if(!model.model_constraint) return;
+    const int nphys = (int)model.nparams;
+    int j = -1;
+    for(int i = 0; i < nphys; ++i) {
+        if(lb(i) < ub(i)) {
+            if(j >= 0) return;
+            j = i;
+        }
+    }
+    if(j < 0) return;
+    Eigen::VectorXf x = lb.head(nphys);
+    auto allowed = [&](float v) { x(j) = v; return model.model_constraint(x) != 0; };
+    // An infinite bound is scanned 20 units from the other one and kept if allowed there.
+    const float lo = std::isfinite(lb(j)) ? lb(j) : (std::isfinite(ub(j)) ? ub(j) - 20.0f : -20.0f);
+    const float hi = std::isfinite(ub(j)) ? ub(j) : lo + 20.0f;
+    const int n = 64;
+    auto grid = [&](int k) { return k == n ? hi : lo + (hi - lo) * (float)k / (float)n; };
+    int first = -1, last = -1;
+    for(int k = 0; k <= n; ++k) {
+        if(allowed(grid(k))) {
+            if(first < 0) first = k;
+            last = k;
+        }
+    }
+    if(first < 0 || (first == 0 && last == n)) return;
+    auto edge = [&](float in, float out) {
+        for(int it = 0; it < 64; ++it) {
+            const float m = 0.5f * (in + out);
+            if(m == in || m == out) break;
+            (allowed(m) ? in : out) = m;
+        }
+        return in;
+    };
+    if(first > 0) lb(j) = edge(grid(first), grid(first - 1));
+    if(last < n)  ub(j) = edge(grid(last), grid(last + 1));
+    log<LOG_DEBUG>(L"%1% || physics parameter %2% limited to [%3%, %4%] by the model constraint.") % __func__ % j % lb(j) % ub(j);
+}
+
 float PROfitter::Fit(PROmetric &metric, const std::vector<Eigen::VectorXf> &seed_points, const std::vector<FixedSeed> &fixed_seeds ) {
+
+    // The constraint box holds for this fit only.
+    struct BoundsRestore {
+        Eigen::VectorXf &lb, &ub;
+        const Eigen::VectorXf lb0, ub0;
+        ~BoundsRestore() { lb = lb0; ub = ub0; }
+    } bounds_restore{lb, ub, lb, ub};
+    narrow_to_constraint(metric.GetModel(), lb, ub);
 
     metric.setGradientMode(fitconfig.gradient_mode);
     total_lbfgs_iterations = 0;

@@ -2304,9 +2304,13 @@ Rules and costs:
   excluded at 95% once it holds about 2/0.05 ≈ 40 toys (p0 ≈ ½), and the threshold is
   resolved only with a few hundred; `observed` logs how many cells lie within 2σ (toy
   statistics) of CLs = 1 − CL and should be topped up there (`init-bank` again, or
-  `--update-only-layer`). Data beyond every null throw (k0 = 0) leave CLs unknown:
-  such a cell is allowed if p1 > 1 − CL (CLs ≥ p1), otherwise undecidable, never
-  excluded. A few hundred null throws at least.
+  `--update-only-layer`). When the data lie beyond every toy of one kind the counts
+  cannot tell a cell with no sensitivity (true CLs ≈ 1) from a very sensitive one
+  (true CLs ≈ 0), so: beyond every null throw (k0 = 0), the cell is allowed if
+  p1 > 1 − CL (CLs ≥ p1), otherwise undecidable; beyond every 4ν toy (k1 = 0), it is
+  excluded if even p1 = 1/(n1+1) gives CLs ≤ 1 − CL, otherwise undecidable. Contours
+  interpolate undecidable cells from their neighbours and the band leaves those
+  verdicts out. A few hundred null throws at least.
 - **Why not the Gaussian approximation**: Gaussian CLs assumes Δχ² is normal with
   mean ±Δχ²_Asimov. That holds when the statistic is linear in the data, which
   needs one covariance for both hypotheses. PROfit's default covariance is rebuilt

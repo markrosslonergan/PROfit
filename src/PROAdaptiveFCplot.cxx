@@ -1916,6 +1916,7 @@ void plot_cls_cell_distributions_pdf(
         leg->AddEntry(h_null, Form("3#nu toys (N = %d), p_{0} = %.3f", v.n_null, v.p0), "f");
         leg->AddEntry(h_alt,  Form("4#nu toys (N = %d), p_{1} = %.3g", v.n_alt, v.p1), "f");
         leg->AddEntry(l_obs,  v.beyond_null ? Form("observed, beyond all 3#nu toys: CL_{s} #geq %.3g", v.p1)
+                            : v.beyond_alt  ? Form("observed, beyond all 4#nu toys: CL_{s} #leq %.3g", v.cls)
                                             : Form("observed, CL_{s} = %.3g #pm %.2g", v.cls, v.cls_err), "l");
         leg->Draw();
 
