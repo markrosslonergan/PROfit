@@ -2278,16 +2278,27 @@ Rules and costs:
 
 - **Every non-axis physics parameter is `--fix`'d or profiled**: both hypotheses
   are fixed points. `--fix z` puts the third parameter of a 3+1 plane at its CV in
-  every cell. `--profile-params z` is MicroBooNE's construction: at each cell, z is
-  fitted to the analysed dataset once (`init-bank`, at that cell's axis values) and
-  then held at that ẑ(cell) for the cell's toys, its share of every null throw and
-  the observed statistic; it is not refitted per toy. The bank then belongs to that
+  every cell. `--profile-params z` profiles it as the ATLAS/CMS CLs procedure does:
+  at each cell z is fitted to the analysed dataset once (`init-bank`, at that cell's
+  axis values), the cell's toys are thrown at that ẑ(cell), and z is refitted in
+  every fit at the cell, for the data, each toy and each null throw. The statistic
+  is then min over z of χ²(cell, z) − χ²(null) for every dataset. At small mixing a
+  free z lets each toy fit its own content, so such cells look like the null for
+  every dataset and are not excluded. The 3ν null has no z. The bank belongs to the
   dataset: run every stage with the same data options and the same
   `--profile-params` (`observed` refuses another dataset; `--force` overrides). The
-  expected band is data-dependent too: each cell's 4ν hypothesis carries the data's
-  ẑ. `observed` adds a ẑ map (`_cls_observed_zhat_<z>.pdf`) and `zhat_<z>` columns
-  to `_cls_observed.txt`. Because ẑ minimises the data's χ² over z, the profiled
-  observed Δχ² never exceeds the `--fix z` one at any cell (suite t96).
+  expected band is data-dependent too: each cell's toys carry the data's ẑ.
+  `observed` adds a ẑ map (`_cls_observed_zhat_<z>.pdf`) and `zhat_<z>` columns to
+  `_cls_observed.txt`. The profiled observed Δχ² never exceeds the `--fix z` one at
+  any cell (suite t96). Each toy fit at a cell costs more than with z pinned: the
+  ladder scan over z plus a few descents. `--profile-mode pinned` keeps the earlier
+  statistic, z held at ẑ(cell) in every fit and not refitted per toy. It must be the
+  same at every stage.
+  Two differences from the ATLAS/CMS recipe remain. The statistic has the null in
+  the denominator, not the global best fit: this is the LEP/Tevatron and MicroBooNE
+  form. Splines are thrown from their prior about their centres, not generated at
+  their values fitted to the data with the constraint centres randomised. The two
+  agree when the data do not pull the splines.
 - **The null** is every physics parameter at its model default (no oscillation
   for the SBL models). `--null name value ...` (physical units) moves it, e.g. for
   long-baseline models. The same `--null`, `-c`, `--fix` values, axes,

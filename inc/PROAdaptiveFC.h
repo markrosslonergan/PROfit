@@ -122,6 +122,9 @@ namespace PROfit {
         /// they float in every constrained fit, and the bank's toys put them at
         /// their conditional best fit to the analysed dataset in each cell.
         std::vector<std::string> profile_params;
+        /// freq-cls --profile-mode pinned: profiled parameters are held at the data's
+        /// per-cell fit in every toy and observed fit instead of refitted per dataset.
+        bool cls_profile_pinned = false;
         bool force = false; ///< --force: classify a dataset other than the one a profile bank was built for.
         /// Fit configuration for the profile-mode fits to the analysed dataset (toy
         /// truths, asimov observables): the global-fit settings, as fc's conditional

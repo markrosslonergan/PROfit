@@ -70,13 +70,16 @@ static std::optional<size_t> resolve_axis_index(const std::string &name, bool ex
 // --shapeonly recorded separately: the null point, every pinned physics value,
 // the axes, binned vs event-by-event, the covariance options, and the systematics
 // actually in the fit (--syst-list / --exclude-systs / --projector change them).
+// profile_per_fit (profiled parameters refitted per dataset) adds a marker, so
+// pinned-mode artifacts keep their fingerprint and the two never mix.
 static uint64_t cls_setup_fingerprint(const Eigen::VectorXf &null_phys,
                                       const Eigen::VectorXf &pin_val,
                                       size_t xaxis_idx, size_t yaxis_idx,
                                       bool binned,
                                       const PROconfig::CovarianceOptions &cov,
                                       const PROsyst &systs,
-                                      const std::string &mcstat_name)
+                                      const std::string &mcstat_name,
+                                      bool profile_per_fit)
 {
     std::vector<float> buf;
     buf.push_back((float)null_phys.size());
@@ -92,6 +95,7 @@ static uint64_t cls_setup_fingerprint(const Eigen::VectorXf &null_phys,
     buf.insert(buf.end(), systs.spline_centers.data(), systs.spline_centers.data() + systs.spline_centers.size());
     if (systs.has_external_prior_cov)
         buf.insert(buf.end(), systs.external_prior_cov.data(), systs.external_prior_cov.data() + systs.external_prior_cov.size());
+    if (profile_per_fit) buf.push_back(-1.0f);
     uint64_t h[2] = {0, 0};
     MurmurHash3_x64_128(buf.data(), (int)(buf.size() * sizeof(float)), 0xC15u, h);
     // Names, not covariance values: spline_to_covariance matrices come from random throws.
@@ -469,16 +473,16 @@ AdaptiveFCResult run_adaptive_fc(
     // Toys thrown with the MC statistical overlap are a different distribution (any truth source).
     if (prop.overlap) run_manifest.overlap_fp = OverlapFingerprint(*prop.overlap);
 
-    // freq-cls: every hypothesis is a fixed physics point, H1 = (cell, pinned
-    // physics) and H0 = the null. Artifacts get their own file names, so one -o
-    // can hold an FC and a CLs construction on the same mesh. --profile-params
-    // (MicroBooNE's construction): each profiled parameter is fitted to the
-    // dataset once per cell (the bank's cell_truth_phys) and pinned there for
-    // that cell's toys, its share of every null throw and the observed statistic.
+    // freq-cls: H1 = (cell, pinned physics) and H0 = the null. Artifacts get their
+    // own file names, so one -o can hold an FC and a CLs construction on the same
+    // mesh. --profile-params: each profiled parameter is fitted to the dataset once
+    // per cell (the bank's cell_truth_phys), where that cell's toys are thrown, and
+    // refitted in every fit at the cell (data, bank toys, null throws). With
+    // --profile-mode pinned it is held at the dataset's fit instead (cls_spec).
     const bool cls = acfg.statistic == AFCStatistic::CLs;
     Eigen::VectorXf null_phys = model->default_val;
-    // CLs fits never float physics: the per-cell points carry the profiled values.
     const NuisanceSpec cls_spec = make_nuisance_spec(*model, {});
+    const NuisanceSpec &cls_fit_spec = acfg.cls_profile_pinned ? cls_spec : spec;
     if (cls) {
         if (acfg.legacy_nuisance_pin) {
             log<LOG_ERROR>(L"%1% || freq-cls: --legacy-nuisance-pin does not apply; --fix or --profile-params every "
@@ -517,7 +521,8 @@ AdaptiveFCResult run_adaptive_fc(
         run_manifest.shape_only  = acfg.shape_only ? 1 : 0;
         run_manifest.setup_fp    = cls_setup_fingerprint(null_phys, spec.pin_val, xaxis_idx, yaxis_idx,
                                                          acfg.binned, config.m_covariance_options, systs,
-                                                         config.m_mcstat_systname);
+                                                         config.m_mcstat_systname,
+                                                         spec.active() && !acfg.cls_profile_pinned);
     }
     // Toy truth of the CLs null throws: the null physics, splines as for the data.
     Eigen::VectorXf null_params = fakeDataParams;
@@ -624,8 +629,8 @@ AdaptiveFCResult run_adaptive_fc(
         }
         if (m.cls() && m.setup_fp != run_manifest.setup_fp) {
             log<LOG_ERROR>(L"%1% || %2% was built for another null hypothesis (--null), physics --fix values, axes, "
-                           L"--event-by-event setting, covariance mode (--fixed-cov / --lndet / --cov-reference) or "
-                           L"systematic selection (--syst-list / --exclude-systs / --projector).")
+                           L"--event-by-event setting, covariance mode (--fixed-cov / --lndet / --cov-reference), "
+                           L"--profile-mode or systematic selection (--syst-list / --exclude-systs / --projector).")
                 % __func__ % what.c_str();
             return false;
         }
@@ -1213,8 +1218,10 @@ AdaptiveFCResult run_adaptive_fc(
             acfg.chi2, acfg.binned, acfg.shape_only, xaxis_idx, yaxis_idx,
             bank.cell_center_x, bank.cell_center_y,
             proseed, nthreads, ob_progress, 0,
-            cls_spec, &cell_keys, &bank.cell_truth_phys, false, &null_phys);
+            cls_fit_spec, &cell_keys, &bank.cell_truth_phys, false, &null_phys);
         ob_progress.finish_all(true);
+        // The data's own z-hat: refitted here per cell, else the bank's pinned truths.
+        const auto &obs_zhat = obs.cell_phys_hat.empty() ? bank.cell_truth_phys : obs.cell_phys_hat;
 
         const int min_alt = std::max(10, acfg.n_pe_min);
         const ClsTables tables = build_cls_tables(bank, &arc);
@@ -1270,7 +1277,7 @@ AdaptiveFCResult run_adaptive_fc(
                     for (float cl : acfg.cl_targets)
                         std::fprintf(f, " %d", cls_verdict(v, cl));
                     for (int i : bank.manifest.profile_idx) {
-                        const auto &t = bank.cell_truth_phys[(size_t)c];
+                        const auto &t = obs_zhat[(size_t)c];
                         const float z = (size_t)i < t.size() ? t[(size_t)i] : 0.0f;
                         std::fprintf(f, " %.6g", model->is_log10[(size_t)i] ? std::pow(10.0f, z) : z);
                     }
@@ -1281,7 +1288,7 @@ AdaptiveFCResult run_adaptive_fc(
         }
 
         if (bank.manifest.profiled())
-            plot_profiled_maps(bank, bank.cell_truth_phys, "Profiled (data best fit)", "cls_observed_zhat");
+            plot_profiled_maps(bank, obs_zhat, "Profiled (data best fit)", "cls_observed_zhat");
 
         // The headline figure: the expected band from the null throws with the observed line on top.
         const BrazilAggregation agg = aggregate_cls_throws(bank, arc, acfg.cl_targets, min_alt, min_null, nthreads);
@@ -1590,13 +1597,13 @@ AdaptiveFCResult run_adaptive_fc(
                 acfg.chi2, acfg.binned, acfg.shape_only, xaxis_idx, yaxis_idx,
                 bank.cell_center_x, bank.cell_center_y,
                 proseed, nthreads, silent_progress, 0,
-                cls ? cls_spec : spec, &cell_keys, &bank.cell_truth_phys, false, cls ? &null_phys : nullptr);
+                cls ? cls_fit_spec : spec, &cell_keys, &bank.cell_truth_phys, false, cls ? &null_phys : nullptr);
 
             arc.per_throw_global_chi2[(size_t)t_abs] = obs.chi2_osc_global;
             for (int c = 0; c < n_cells; ++c) {
                 arc.per_throw_dchi2[(size_t)t_abs][(size_t)c] = obs.dchi2_obs[(size_t)c];
             }
-            if (profiled && !cls) {  // CLs pins the profiled values; nothing is refitted per throw
+            if (profiled && !cls) {  // CLs archives do not store per-throw phys_hat
                 auto &phat = arc.per_throw_phys_hat[(size_t)t_abs];
                 for (int c = 0; c < n_cells; ++c)
                     for (int i : bank.manifest.profile_idx)

@@ -267,6 +267,7 @@ struct PROpt {
     int   cls_n_null_throws = 200;
     std::vector<float> cls_prepass_contour_levels = {3.0f, 6.0f, 15.0f};
     std::map<std::string, float> cls_null_point;
+    std::string cls_profile_mode = "per-fit";
     bool hmc = false;
 
     std::string gradient_mode_str = "";

@@ -55,6 +55,7 @@ static void run_adaptive(const PROconfig &config, const PROpeller &prop, PROmetr
     if (!cls) acfg.legacy_nuisance_pin = options.afc_legacy_nuisance_pin;
     acfg.profile_params = options.afc_profile_params;
     acfg.cls_null_point = options.cls_null_point;
+    acfg.cls_profile_pinned = cls && options.cls_profile_mode == "pinned";
     acfg.force = options.force;
     acfg.data_fitconfig = fitConfig;
     acfg.x_lo = options.afc_xlo; acfg.x_hi = options.afc_xhi;

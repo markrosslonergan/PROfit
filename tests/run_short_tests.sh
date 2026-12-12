@@ -1218,6 +1218,28 @@ else
 fi
 expect_fail_tag t96iclsprofdata t96clsp --use-fake-data --syst-list MCStat -i dmsq 1 sinsq2thmue 0.01 xi 1 "${CLS3[@]}" --profile-params xi --mode observed --n-pe-min 50
 expect_fail_tag t96jclsprofmiss t96clsp "${P3[@]}" "${CLS3[@]}" --mode observed --n-pe-min 50
+# --profile-mode pinned holds xi at the data's per-cell fit in every fit (the original
+# statistic; its outputs match the per-fit chain's of older code). The toys are the same
+# in both modes and this config has no splines, so refitting xi can only lower a toy's
+# chi^2 at the cell: per-fit toy means sit at or below the pinned ones at every cell, and
+# strictly below somewhere (the refit is live). A bank of one mode is refused by the other.
+cp "${TAG}3p1_t96clsp_mesh.bin" "${TAG}3p1_t96clsq_mesh.bin" 2>/dev/null
+PIN=(--profile-params xi --profile-mode pinned)
+run_test_tag t96kclspinbank  t96clsq "${P3[@]}" "${CLS3[@]}" "${PIN[@]}" --mode init-bank --n-pe-min 50 --n-pe-max 100
+run_test_tag t96lclspinnull  t96clsq "${P3[@]}" "${CLS3[@]}" "${PIN[@]}" --mode null-throws --n-null-throws 30 --n-pe-min 50
+run_test_tag t96mclspinobs   t96clsq "${P3[@]}" "${CLS3[@]}" "${PIN[@]}" --mode observed --n-pe-min 50
+if paste <(grep -v '^#' "${TAG}3p1_t96clsp_cls_observed.txt" 2>/dev/null) <(grep -v '^#' "${TAG}3p1_t96clsq_cls_observed.txt" 2>/dev/null) \
+   | awk 'function tol(x) { return 1e-3 + 1e-5*(x<0?-x:x) }
+          { h=(NF+1)/2; n++; a=$10; pa=$(h+10); m=$11; pm=$(h+11);
+            if (a > pa + tol(pa) || m > pm + tol(pm)) bad++; if (a < pa - tol(pa)) lower++ }
+          END { exit !(n > 0 && bad == 0 && lower > 0) }'; then
+    note "PASS  t96nclsperfit  (per-fit toy means <= pinned ones at every cell, lower somewhere)"
+    PASS=$((PASS+1))
+else
+    note "FAIL  t96nclsperfit  (per-fit toy means above the pinned ones somewhere, or never below: xi not refitted per toy)"
+    FAIL=$((FAIL+1))
+fi
+expect_fail_tag t96oclsmodemix t96clsq "${P3[@]}" "${CLS3[@]}" --profile-params xi --mode observed --n-pe-min 50
 COMMON=("${SAVED_COMMON[@]}")
 
 note "----------------------------------------------------------------------"

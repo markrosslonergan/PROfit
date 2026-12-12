@@ -269,7 +269,7 @@ PROpt::PROpt(int argc, char **argv) {
             "merge-null, band-cleanup, print-mesh. Typical workflow: build-mesh -> init-bank -> null-throws -> "
             "observed. The mesh (<tag>_<out>_mesh.bin) is shared with fc-adaptive; the CLs bank and null throws are "
             "<tag>_<out>_cls_bank.bin and <tag>_<out>_cls_null.bin. Non-axis physics parameters must be --fix'd or "
-            "--profile-params'd (profiled to the data per cell, then held fixed).");
+            "--profile-params'd (toys thrown at the data's per-cell fit, refitted in every fit; see --profile-mode).");
         afc_command->add_option("--mode", afc_mode_str,
             "Pipeline mode: build-mesh, init-bank, print-bank, asimov, brazil, merge-mesh, merge-bank, "
             "merge-brazil, brazil-cleanup, print-mesh (anything else is refused). "
@@ -399,11 +399,16 @@ PROpt::PROpt(int argc, char **argv) {
             "fit at the null plus one per cell. They give p0 for every cell and the expected band; a few hundred at "
             "least.")->default_val(200)->check(CLI::PositiveNumber);
         cls_command->add_option("--profile-params", afc_profile_params,
-            "Non-axis physics parameters to profile, MicroBooNE's construction: each is fitted to the analysed dataset "
-            "once per cell (init-bank) and then pinned there for that cell's toys, its share of every null throw and the "
-            "observed statistic (not refitted per toy). The bank then belongs to that dataset: pass the same data "
-            "options and the same list to every stage (observed refuses another dataset). Example for a 3+1 appearance "
-            "plane: --profile-params xi")->expected(-1);
+            "Non-axis physics parameters to profile: each is fitted to the analysed dataset once per cell (init-bank), "
+            "where that cell's toys are thrown, and refitted in every fit at the cell, for the data, each bank toy and "
+            "each null throw (the profile-likelihood statistic of the ATLAS/CMS CLs procedure). The bank then belongs to "
+            "that dataset: pass the same data options and the same list to every stage (observed refuses another "
+            "dataset). Example for a 3+1 appearance plane: --profile-params xi")->expected(-1);
+        cls_command->add_option("--profile-mode", cls_profile_mode,
+            "per-fit (default): profiled parameters are refitted for every dataset. pinned: they are held at the "
+            "dataset's per-cell fit in every toy and observed fit (the original freq-cls statistic). Must be the same in every "
+            "stage; banks and null throws of the other mode are refused.")
+            ->check(CLI::IsMember({"per-fit", "pinned"}))->default_str("per-fit");
         cls_command->add_option("--null", cls_null_point,
             "Null (3-flavour) hypothesis as name value pairs, physics in physical units. Unlisted parameters sit at "
             "the model default (no oscillation for the SBL models). Must be the same in every stage.")->expected(-1);

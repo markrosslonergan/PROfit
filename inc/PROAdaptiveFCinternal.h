@@ -110,7 +110,8 @@ std::vector<std::vector<float>> pinned_cell_truths(const NuisanceSpec &spec,
                                                    const std::vector<float> &cell_y_model);
 
 // null_phys (model space) switches every PE to the freq-cls statistic: the toy is
-// fitted with physics pinned at the cell and at the null, and no free-physics fit runs.
+// fitted at the cell (profiled parameters refitted unless acfg.cls_profile_pinned)
+// and with physics pinned at the null; no free-physics fit runs.
 void schedule_pes(const AdaptiveFCConfig &acfg,
                   const PROconfig &config,
                   const PROpeller &prop,
@@ -150,9 +151,10 @@ struct AsimovObs {
 // default rather than wherever the minimiser drifted; costs one more fit per cell.
 // reference_phys (freq-cls): chi2_osc_global becomes the fit with every physics
 // parameter pinned there (the null), so dchi2_obs is the CLs statistic
-// chi2(cell) - chi2(null). Every cell fit pins all physics too: at
-// cell_seed_phys[c] when given (a profiled bank's per-cell truth), else at the
-// spec's pins. The spec itself must not profile anything.
+// chi2(cell) - chi2(null). The cell fits float the spec's profiled parameters,
+// seeded at cell_seed_phys[c]; with no profiled parameter they pin all physics
+// at cell_seed_phys[c] when given (a profiled bank's per-cell truth), else at
+// the spec's pins.
 AsimovObs compute_asimov_obs(
     const PROconfig &config,
     const PROpeller &prop,

@@ -446,6 +446,7 @@ struct AdaptivePEArgs {
     const NuisanceSpec *spec = nullptr;     ///< Which physics params float in the constrained fit.
     const OverlapFractions *overlap = nullptr; ///< Expected statistical-overlap fractions at the cell truth (MC overlap only).
     const float *null_phys = nullptr;       ///< freq-cls: the null hypothesis (model space). Set ⇒ CLs statistic, no free-physics fit.
+    bool cls_pin_profiled = false;          ///< freq-cls --profile-mode pinned: profiled parameters held at the cell's truth.
     uint32_t seed;
     FitTiming *timing = nullptr;  ///< Worker-local fit timings (log only).
 };
@@ -548,19 +549,50 @@ static PEBankRecord run_one_pe(const AdaptivePEArgs &args)
     FitTiming local_timing;
     FitTiming &timing = args.timing ? *args.timing : local_timing;
 
-    if (args.null_phys) {
-        // freq-cls: the toy fitted with physics pinned at the cell, then at the null.
-        // Profiled parameters are pinned too, at the cell's truth (the data's
-        // conditional best fit): each CLs hypothesis is a fixed point.
-        Eigen::VectorXf lb_cell = lb_syst, ub_cell = ub_syst;
+    // Constrained fit at the cell. Profiled parameters float: seed them where a
+    // data fit would look (truth physics, splines at their prior centres), in
+    // every basin of their range (ProfileLadderSeeds), and always at their
+    // default, whose log10 floor a Latin hypercube never reaches.
+    auto constrained_fit = [&](PROfitter &fitter) -> float {
+        metric->setBounds(lb_syst, ub_syst);
+        if (!profiled) return fitter.Fit(*metric);
+        Eigen::VectorXf truth_seed = throws;
+        for (size_t i = 0; i < nspline; ++i)
+            truth_seed((int)(nphys + i)) = i < (size_t)systs.spline_centers.size() ? systs.spline_centers(i) : 0.0f;
+        FixedSeed at_default{truth_seed, std::vector<int>(nparams, 0)};
         for (size_t j = 0; j < nphys; ++j) {
-            lb_cell((int)j) = ub_cell((int)j) = args.truth_phys[j];
-            if (spec.free_mask[j]) rec.phys_hat.push_back(args.truth_phys[j]);
+            if (spec.free_mask[j]) at_default.point((int)j) = model.default_val(j);
+            at_default.fixed[j] = 1;
         }
+        std::vector<Eigen::VectorXf> seeds{truth_seed};
+        for (auto &x : ProfileLadderSeeds(*metric, truth_seed, lb_syst, ub_syst, spec.free_mask)) seeds.push_back(std::move(x));
+        const float chi2 = fitter.Fit(*metric, seeds, std::vector<FixedSeed>{at_default});
+        for (size_t j = 0; j < nphys; ++j)
+            if (spec.free_mask[j]) rec.phys_hat.push_back(fitter.best_fit((int)j));
+        return chi2;
+    };
+
+    if (args.null_phys) {
+        // freq-cls: the toy fitted at the cell, then with physics pinned at the null.
+        // Profiled parameters are refitted to the toy (the profile-likelihood
+        // statistic), or with cls_pin_profiled held at the cell's truth.
         auto t0 = std::chrono::steady_clock::now();
-        const auto [chi2_cell, best_cell] = pinned_physics_fit(*metric, lb_cell, ub_cell, *args.fitconfig, dseed(rng), {});
+        float chi2_cell;
+        Eigen::VectorXf best_cell;
+        if (profiled && !args.cls_pin_profiled) {
+            PROfitter fitter_cell(ub_syst, lb_syst, *args.fitconfig, dseed(rng));
+            chi2_cell = constrained_fit(fitter_cell);
+            best_cell = fitter_cell.best_fit;
+        } else {
+            Eigen::VectorXf lb_cell = lb_syst, ub_cell = ub_syst;
+            for (size_t j = 0; j < nphys; ++j) {
+                lb_cell((int)j) = ub_cell((int)j) = args.truth_phys[j];
+                if (spec.free_mask[j]) rec.phys_hat.push_back(args.truth_phys[j]);
+            }
+            std::tie(chi2_cell, best_cell) = pinned_physics_fit(*metric, lb_cell, ub_cell, *args.fitconfig, dseed(rng), {});
+        }
         timing.constrained_us += FitTiming::since_us(t0);
-        Eigen::VectorXf lb_null = lb_cell, ub_null = ub_cell;
+        Eigen::VectorXf lb_null = lb_syst, ub_null = ub_syst;
         Eigen::VectorXf seed_null = best_cell;
         for (size_t j = 0; j < nphys; ++j)
             lb_null((int)j) = ub_null((int)j) = seed_null((int)j) = args.null_phys[j];
@@ -575,30 +607,9 @@ static PEBankRecord run_one_pe(const AdaptivePEArgs &args)
         return rec;
     }
 
-    // Constrained fit at the cell. Profiled parameters float: seed them where a
-    // data fit would look (truth physics, splines at their prior centres), in
-    // every basin of their range (ProfileLadderSeeds), and always at their
-    // default, whose log10 floor a Latin hypercube never reaches.
     PROfitter fitter_syst(ub_syst, lb_syst, *args.fitconfig, dseed(rng));
-    metric->setBounds(lb_syst, ub_syst);
     auto t0 = std::chrono::steady_clock::now();
-    if (profiled) {
-        Eigen::VectorXf truth_seed = throws;
-        for (size_t i = 0; i < nspline; ++i)
-            truth_seed((int)(nphys + i)) = i < (size_t)systs.spline_centers.size() ? systs.spline_centers(i) : 0.0f;
-        FixedSeed at_default{truth_seed, std::vector<int>(nparams, 0)};
-        for (size_t j = 0; j < nphys; ++j) {
-            if (spec.free_mask[j]) at_default.point((int)j) = model.default_val(j);
-            at_default.fixed[j] = 1;
-        }
-        std::vector<Eigen::VectorXf> seeds{truth_seed};
-        for (auto &x : ProfileLadderSeeds(*metric, truth_seed, lb_syst, ub_syst, spec.free_mask)) seeds.push_back(std::move(x));
-        rec.chi2_syst = fitter_syst.Fit(*metric, seeds, std::vector<FixedSeed>{at_default});
-        for (size_t j = 0; j < nphys; ++j)
-            if (spec.free_mask[j]) rec.phys_hat.push_back(fitter_syst.best_fit((int)j));
-    } else {
-        rec.chi2_syst = fitter_syst.Fit(*metric);
-    }
+    rec.chi2_syst = constrained_fit(fitter_syst);
     timing.constrained_us += FitTiming::since_us(t0);
     metric->freeParams();
 
@@ -795,6 +806,7 @@ void schedule_pes(const AdaptiveFCConfig &acfg,
                 args.spec = &spec;
                 args.overlap = overlap_frac ? &*overlap_frac : nullptr;
                 args.null_phys = null_phys ? null_phys->data() : nullptr;
+                args.cls_pin_profiled = acfg.cls_profile_pinned;
                 args.seed = pe_seed_for(c, i);
                 args.timing = &timing;
 
@@ -882,13 +894,9 @@ AsimovObs compute_asimov_obs(
     std::uniform_int_distribution<uint32_t> dseed(0, std::numeric_limits<uint32_t>::max());
 
     // freq-cls: the reference is the fit with physics pinned at the null, not the
-    // global best fit; every cell fit starts from its nuisances.
+    // global best fit; pinned cell fits start from its nuisances.
     Eigen::VectorXf reference_best;
     if (reference_phys) {
-        if (profiled) {
-            log<LOG_ERROR>(L"%1% || compute_asimov_obs: a pinned reference cannot be combined with profiled parameters.") % __func__;
-            return obs;
-        }
         auto metric = make_metric(asimov_data);
         if (!metric) return obs;
         Eigen::VectorXf lb((int)nparams), ub((int)nparams), seed = Eigen::VectorXf::Zero((int)nparams);
@@ -975,7 +983,7 @@ AsimovObs compute_asimov_obs(
 
             metric->setBounds(lb, ub);
             const auto t0 = std::chrono::steady_clock::now();
-            if (reference_phys) {
+            if (reference_phys && !profiled) {
                 // Every physics parameter is pinned; start from the null fit's nuisances.
                 // A cell with its own physics point (profiled parameters at the data's
                 // conditional best fit) is pinned there instead.
@@ -1053,8 +1061,9 @@ AsimovObs compute_asimov_obs(
     if (profiled) {
         // A conditional fit can beat a global fit that missed its basin; the
         // global minimum is then the best cell, so no observed dchi2 is negative.
+        // Not for freq-cls: the reference is the null, and cells may beat it.
         const float best_cell = *std::min_element(obs.chi2_syst.begin(), obs.chi2_syst.end());
-        if (best_cell < obs.chi2_osc_global) {
+        if (!reference_phys && best_cell < obs.chi2_osc_global) {
             log<LOG_WARNING>(L"%1% || a cell's constrained fit (chi2 %2%) beat the global fit (%3%); using it as the global minimum.")
                 % __func__ % best_cell % obs.chi2_osc_global;
             obs.chi2_osc_global = best_cell;
