@@ -1357,6 +1357,32 @@ int PROconfig::LoadFromXML(const std::string &filename){
                 exit(EXIT_FAILURE);
             }
 
+            // Optional <branch> definitions inside the section, one or more per subchannel, used
+            // INSTEAD of the branches inherited from the main MCFiles (below). They fill the
+            // subchannel from this section's CV/variation samples with their own cut, weights and
+            // variables, for samples whose trees do not carry the main MCFiles' branches (e.g. one
+            // analysis's detector-variation samples applied to another analysis's subchannels).
+            // Written exactly as a main <branch>; the section's include_only_weights / extra_weight
+            // do not apply to them.
+            std::map<std::string, std::vector<std::string>> section_branch_overrides;
+            for(tinyxml2::XMLElement *pBr = pDetVar->FirstChildElement("branch"); pBr; pBr = pBr->NextSiblingElement("branch")) {
+                const char* br_sc = pBr->Attribute("associated_subchannel");
+                if(!br_sc) {
+                    log<LOG_ERROR>(L"%1% || ERROR: <branch> in <DetVarSection> %2% has no associated_subchannel") % __func__ % section_idx;
+                    exit(EXIT_FAILURE);
+                }
+                if(std::find(section_subchannels.begin(), section_subchannels.end(), std::string(br_sc)) == section_subchannels.end()) {
+                    log<LOG_ERROR>(L"%1% || ERROR: <branch> in <DetVarSection> %2% is for subchannel %3%, which is not one of the section's <subchannel> elements") % __func__ % section_idx % br_sc;
+                    exit(EXIT_FAILURE);
+                }
+                tinyxml2::XMLPrinter printer;
+                pBr->Accept(&printer);
+                std::string br_xml = printer.CStr();
+                while(!br_xml.empty() && (br_xml.back() == '\n' || br_xml.back() == ' ')) br_xml.pop_back();
+                section_branch_overrides[br_sc].push_back("\t" + br_xml + "\n");
+                log<LOG_INFO>(L"%1% || DetVar subchannel %2% (section %3%): branch defined by the section, not inherited") % __func__ % br_sc % section_idx;
+            }
+
             // Build XML template for this section's DetVar configs
             // Contains mode/detector/channel definitions from main config, model, and MCFile template
             // Branches are auto-inherited from MCFile entries with matching associated_subchannel
@@ -1428,6 +1454,11 @@ int PROconfig::LoadFromXML(const std::string &filename){
                 // production MCFiles for statistics) are emitted only once — emitting each
                 // copy would double-fill the DetVar spectrum.
                 for(const auto& sc_name : section_subchannels) {
+                    auto override_it = section_branch_overrides.find(sc_name);
+                    if(override_it != section_branch_overrides.end()) {   // the section's own definition
+                        for(const auto& brXml : override_it->second) dvXml << brXml;
+                        continue;
+                    }
                     bool found_any = false;
                     std::set<std::string> emitted_branches;
                     for(size_t fi = 0; fi < m_branch_variables.size(); fi++) {
