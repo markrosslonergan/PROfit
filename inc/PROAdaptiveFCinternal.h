@@ -47,6 +47,30 @@ std::vector<PROmesh::AMRResult> generate_throws(
     size_t xaxis_idx, size_t yaxis_idx,
     MultiPROgressBar &progress);
 
+// freq-cls build-mesh --prepass-target gauss-cls[-observed]: no throws. Gaussian
+// CLs with a symmetric statistic (Delta_1 = -Delta_0 = -T, width 2 sqrt T):
+//   CLs(D) = [1 - Phi((D + T) / 2 sqrt T)] / [1 - Phi((D - T) / 2 sqrt T)],
+// T = the cell's statistic on the null Asimov. The expected quantile n (D = T + 2n
+// sqrt T) crosses CLs = 1 - CL at one T_n per n, so the five band lines are level
+// sets of T: one AMR on the null Asimov. With observed_data, a second AMR on
+// -log10 CLs(D_obs) places the observed line. Physics as in the CLs fits: axes
+// pinned, --fix'd parameters pinned, everything else (profiled ones too) fitted.
+std::vector<PROmesh::AMRResult> gauss_cls_prepass(
+    const PROconfig &config,
+    const PROpeller &prop,
+    const PROsyst   &systs,
+    const PROmodel  &model,
+    const PROfitterConfig &fitconfig,
+    const Eigen::VectorXf &null_params,
+    const PROdata *observed_data,
+    const AdaptiveFCConfig &acfg,
+    int nthreads,
+    size_t xaxis_idx, size_t yaxis_idx);
+
+// T_n of gauss_cls_prepass: the null-Asimov statistic at which expected quantile n
+// (n sigma of the null distribution, n = -2..2) has Gaussian CLs = alpha.
+float gauss_cls_expected_level(float alpha, int n);
+
 MetaMesh build_meta_mesh(const std::vector<PROmesh::AMRResult> &throws,
                          float p_thresh,
                          int baseline_level);
@@ -111,7 +135,8 @@ std::vector<std::vector<float>> pinned_cell_truths(const NuisanceSpec &spec,
 
 // null_phys (model space) switches every PE to the freq-cls statistic: the toy is
 // fitted at the cell (profiled parameters refitted unless acfg.cls_profile_pinned)
-// and with physics pinned at the null; no free-physics fit runs.
+// and with physics pinned at the null; no free-physics fit runs. cell_mask (one
+// entry per cell, --cell-list): cells with 0 get no PEs this run.
 void schedule_pes(const AdaptiveFCConfig &acfg,
                   const PROconfig &config,
                   const PROpeller &prop,
@@ -127,7 +152,8 @@ void schedule_pes(const AdaptiveFCConfig &acfg,
                   MultiPROgressBar &progress,
                   int progress_bar_idx,
                   AdaptiveFCResult &result_out,
-                  const Eigen::VectorXf *null_phys = nullptr);
+                  const Eigen::VectorXf *null_phys = nullptr,
+                  const std::vector<uint8_t> *cell_mask = nullptr);
 
 // Observed Δχ² on a dataset at every meta-mesh cell.
 //
@@ -233,6 +259,34 @@ int cls_verdict(const ClsValue &v, float cl);
 // log10(CLs) - log10(1 - CL); NaN where cls_verdict is undecidable.
 float cls_contour_field(const ClsValue &v, float cl);
 
+// Fit with every physics parameter pinned at null_phys and the splines free (one
+// evaluation when there are none), starting from the splines' prior centres.
+std::pair<float, Eigen::VectorXf> null_reference_fit(PROmetric &metric, const PROmodel &model, const PROsyst &systs,
+                                                     const Eigen::VectorXf &null_phys, const PROfitterConfig &fitconfig,
+                                                     uint32_t seed);
+
+// freq-cls cell lists (--cell-list, --write-topup-list): one cell per line,
+// "i_bl j_bl step" (its footprint on the finest grid), '#' starts a comment.
+// read_cell_list gives a mask over the bank's cells; n_unknown counts listed
+// cells this mesh does not have.
+bool read_cell_list(const std::string &path, const PEBank &bank, std::vector<uint8_t> &mask, int &n_unknown);
+bool write_cell_list(const std::string &path, const PEBank &bank, const std::vector<uint8_t> &mask,
+                     const std::string &header);
+// Adds every cell whose footprint touches a listed one, halo times over.
+void dilate_cell_list(const PEBank &bank, std::vector<uint8_t> &mask, int halo);
+// Cells where the decided verdicts of the null throws evaluated at every cell (n_full
+// of them) disagree at some CL: the cells where the band is uncertain. Undecidable
+// verdicts do not count (the band leaves them out). Every cell when there is no such throw.
+std::vector<uint8_t> uncertain_band_cells(const PEBank &bank, const BrazilArchive &arc,
+                                          const std::vector<float> &cl_targets, int min_alt, int min_null,
+                                          int &n_full);
+// Cells whose CLs, at the observed statistic (when finite) or at any band quantile
+// (2.5/16/50/84/97.5% of the cell's null throws), lies within k binomial sigma of
+// 1 - CL, whose observed verdict is undecidable, or with too few toys: the cells where
+// more toys move a line.
+std::vector<uint8_t> cls_topup_cells(const ClsTables &tables, const std::vector<float> &dchi2_obs,
+                                     const std::vector<float> &cl_targets, int min_alt, int min_null, float k);
+
 // --------------------------------------------------------------------
 //  ROOT PDF / artifact output (src/PROAdaptiveFCplot.cxx)
 // --------------------------------------------------------------------
@@ -334,6 +388,17 @@ std::vector<uint8_t> flag_bins_from_saved_brazil_contours(
     bool xlog_axis, bool ylog_axis,
     int halo,
     int &n_curves_used);
+
+// freq-cls band-cleanup --cleanup-observed: flag the finest-grid bins on either side
+// of every edge where the observed verdict (cells tree of <tag>_cls_observed.root,
+// excluded_cl_<CL>) changes between excluded and allowed, dilated by halo bins.
+// n_cls_used counts the CLs found in the file.
+std::vector<uint8_t> flag_bins_from_observed_verdicts(
+    const PEBank &bank,
+    const std::string &observed_root_path,
+    const std::vector<float> &cl_targets,
+    int halo,
+    int &n_cls_used);
 
 void plot_brazil_band_pdf(
     const PEBank &bank,

@@ -125,6 +125,17 @@ namespace PROfit {
         /// freq-cls --profile-mode pinned: profiled parameters are held at the data's
         /// per-cell fit in every toy and observed fit instead of refitted per dataset.
         bool cls_profile_pinned = false;
+        /// freq-cls --cell-list: cells init-bank / null-throws work on ("" = every cell, a file of
+        /// "i_bl j_bl step" lines, or "auto" for null-throws: the cells where the band is uncertain).
+        std::string cell_list;
+        int   null_full_throws = 300;  ///< --cell-list auto: null throws evaluated at every cell first.
+        int   cell_list_halo   = 1;    ///< --cell-list auto: neighbouring cells added around the uncertain ones.
+        float write_topup_list = 0.0f; ///< observed: write <tag>_cls_topup.txt, cells within this many sigma of CLs = 1 - CL (0 = off).
+        bool  cleanup_observed = false; ///< band-cleanup: also refine along the observed CLs = 1 - CL line.
+        /// freq-cls build-mesh: "wilks" (null-thrown Wilks contours), "gauss-cls" (the expected band
+        /// lines of Gaussian CLs on the null Asimov, no throws) or "gauss-cls-observed" (plus the
+        /// observed line, which reads the data).
+        std::string prepass_target = "wilks";
         bool force = false; ///< --force: classify a dataset other than the one a profile bank was built for.
         /// Fit configuration for the profile-mode fits to the analysed dataset (toy
         /// truths, asimov observables): the global-fit settings, as fc's conditional

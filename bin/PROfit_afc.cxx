@@ -56,6 +56,14 @@ static void run_adaptive(const PROconfig &config, const PROpeller &prop, PROmetr
     acfg.profile_params = options.afc_profile_params;
     acfg.cls_null_point = options.cls_null_point;
     acfg.cls_profile_pinned = cls && options.cls_profile_mode == "pinned";
+    if (cls) {
+        acfg.cell_list        = options.cls_cell_list;
+        acfg.null_full_throws = options.cls_null_full_throws;
+        acfg.cell_list_halo   = options.cls_cell_list_halo;
+        acfg.write_topup_list = options.cls_write_topup_list;
+        acfg.cleanup_observed = options.cls_cleanup_observed;
+        acfg.prepass_target   = options.cls_prepass_target;
+    }
     acfg.force = options.force;
     acfg.data_fitconfig = fitConfig;
     acfg.x_lo = options.afc_xlo; acfg.x_hi = options.afc_xhi;

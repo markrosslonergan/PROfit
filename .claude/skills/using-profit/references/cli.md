@@ -217,6 +217,12 @@ same `TAG_OUT_mesh.bin`; its bank and throws are separate files that fc-adaptive
 | `--prepass-contour-levels` [3 6 15] | Wilks levels for build-mesh (≈ the Gaussian-CLs band edges + 2) |
 | `--profile-params Z…` | profile non-axis physics: toys thrown at the data's per-cell fit, z refitted in every fit (same list and data options on every stage) |
 | `--profile-mode per-fit\|pinned` [per-fit] | pinned = z held at the data's per-cell fit in every fit (the earlier statistic); same on every stage |
+| `--cell-list FILE\|auto` | init-bank: PEs only for the listed cells (`i_bl j_bl step` per line). null-throws: fit only those cells (others NaN; p0 from the throws fitted there, band verdict = what those throws agree on); `auto` = fit the first `--null-full-throws` everywhere, then only where their decided verdicts disagree (+ halo), list → `cls_null_cells.txt` |
+| `--null-full-throws N` [300] | `--cell-list`: throws fitted at every cell first (auto) / expected in the archive (file) |
+| `--cell-list-halo N` [1] | `--cell-list auto`: rings of neighbouring cells added |
+| `--write-topup-list K` [0=off] | observed: write `cls_topup.txt`, cells with CLs within K σ of 1 − CL at the observed or any band quantile (or undecidable observed / too few toys) — feed to init-bank / null-throws `--cell-list` |
+| `--cleanup-observed` | band-cleanup: also refine along the observed verdict edge (needs `cls_observed.root`) |
+| `--prepass-target wilks\|gauss-cls\|gauss-cls-observed` [wilks] | build-mesh: refine around Wilks contours of null throws, or around the Gaussian-CLs band lines (null-Asimov Δχ² at 13.4/7.44/3.84/1.99/1.11 for 95%; one scan, no throws); `-observed` adds the observed line (reads the data) |
 
 Non-axis physics must be `--fix`'d or profiled (`--profile-params z`: z fitted to the data once
 per cell at init-bank, where that cell's toys are thrown, and refitted in every fit at the cell —
@@ -224,6 +230,12 @@ data, bank toys, null throws — as in the ATLAS/CMS CLs procedure; the bank the
 dataset, `observed` refuses another). The bank records `-c`, `--shapeonly`, config, model, the
 null, the `--fix` values, axes, `--event-by-event` and the covariance options; every later
 stage refuses a mismatch.
+
+Speed: profiled toy fits accept `--scan-fit-options n_latin_points 0` (descend from the seeds
+only: cell ẑ, z's default, the ladder minima) — same toys on the fake 3+1, ~1.5× faster.
+`profile_ladder_scan 0` drops the ladder too, but only when z's profile has one minimum
+(ξ at small mixing has two branches: toy means moved by 2.3). The other speed-ups are the
+`--cell-list`, `--write-topup-list`, `--cleanup-observed` and `--prepass-target` options above.
 
 ### `mcmc` (work in progress — not for results)
 `--nchains N`, `--hmc` (experimental), `--vars` (ignored). Writes
@@ -285,7 +297,8 @@ surface, FC, mesh fits). `PROfit -x any.xml --fit-help` prints all of them.
 
 | Key | Meaning |
 |---|---|
-| `n_latin_points`, `latin_diversity_factor`, `latin_phys_only` | Latin-hypercube start points (grad-* presets: physics only) |
+| `n_latin_points`, `latin_diversity_factor`, `latin_phys_only` | Latin-hypercube start points (grad-* presets: physics only); `n_latin_points 0` = no LHS or swarm, descend from the fit's seeds only (one LHS point if it has none) |
+| `profile_ladder_scan` [40], `profile_ladder_keep` [3] | `--profile-params` fits: ladder evaluations over each profiled range / minima kept as seeds (0 = no ladder) |
 | `n_localfit`, `localfit_warm_nuisance`, `n_max_local_retries` | L-BFGS-B multistarts |
 | `use_bkg_seed` [1] | include the background-only seed (physics at model defaults) |
 | `precondition` [-1 auto] | Gauss-Newton diagonal scaling of descents (auto = on for LBL models) |

@@ -34,6 +34,8 @@
 #include <condition_variable>
 #include <cstdint>
 #include <fstream>
+#include <sstream>
+#include <unordered_map>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -565,7 +567,8 @@ static PEBankRecord run_one_pe(const AdaptivePEArgs &args)
             at_default.fixed[j] = 1;
         }
         std::vector<Eigen::VectorXf> seeds{truth_seed};
-        for (auto &x : ProfileLadderSeeds(*metric, truth_seed, lb_syst, ub_syst, spec.free_mask)) seeds.push_back(std::move(x));
+        for (auto &x : ProfileLadderSeeds(*metric, truth_seed, lb_syst, ub_syst, spec.free_mask,
+                                              args.fitconfig->profile_ladder_scan, args.fitconfig->profile_ladder_keep)) seeds.push_back(std::move(x));
         const float chi2 = fitter.Fit(*metric, seeds, std::vector<FixedSeed>{at_default});
         for (size_t j = 0; j < nphys; ++j)
             if (spec.free_mask[j]) rec.phys_hat.push_back(fitter.best_fit((int)j));
@@ -698,7 +701,8 @@ void schedule_pes(const AdaptiveFCConfig &acfg,
                          MultiPROgressBar &progress,
                          int progress_bar_idx,
                          AdaptiveFCResult &result_out,
-                         const Eigen::VectorXf *null_phys)
+                         const Eigen::VectorXf *null_phys,
+                         const std::vector<uint8_t> *cell_mask)
 {
     const int n_cells = (int)cell_truth.size();
     if (n_cells == 0) return;
@@ -763,7 +767,8 @@ void schedule_pes(const AdaptiveFCConfig &acfg,
             std::vector<PEBankRecord> local_pes = bank_out.cell_pes[(size_t)c];
             const int n_existing = (int)local_pes.size();
             const int level = (c < (int)bank_out.cell_level.size()) ? bank_out.cell_level[(size_t)c] : 0;
-            const int to_add_raw = compute_to_add(level);
+            const bool listed = !cell_mask || ((size_t)c < cell_mask->size() && (*cell_mask)[(size_t)c]);
+            const int to_add_raw = listed ? compute_to_add(level) : -1;
 
             if (to_add_raw < 0) {
                 // Below update_layer — preserve existing, do nothing.
@@ -1023,7 +1028,8 @@ AsimovObs compute_asimov_obs(
                 }
 
                 std::vector<Eigen::VectorXf> seeds{seed};
-                for (auto &x : ProfileLadderSeeds(*metric, seed, lb, ub, spec.free_mask)) seeds.push_back(std::move(x));
+                for (auto &x : ProfileLadderSeeds(*metric, seed, lb, ub, spec.free_mask,
+                                                                  fitconfig.profile_ladder_scan, fitconfig.profile_ladder_keep)) seeds.push_back(std::move(x));
                 PROfitter fitter(ub, lb, fitconfig, fit_seed);
                 float chi2_c = fitter.Fit(*metric, seeds, std::vector<FixedSeed>{at_default});
                 Eigen::VectorXf best = fitter.best_fit;
@@ -1144,8 +1150,10 @@ ClsTables build_cls_tables(const PEBank &bank, const BrazilArchive *null_arc)
     }
     if (null_arc) {
         for (size_t c = 0; c < n_cells; ++c) T.null[c].reserve(null_arc->per_throw_dchi2.size());
+        // NaN: the throw was not evaluated at that cell (--cell-list).
         for (const auto &row : null_arc->per_throw_dchi2)
-            for (size_t c = 0; c < n_cells && c < row.size(); ++c) T.null[c].push_back(row[c]);
+            for (size_t c = 0; c < n_cells && c < row.size(); ++c)
+                if (std::isfinite(row[c])) T.null[c].push_back(row[c]);
         for (auto &v : T.null) std::sort(v.begin(), v.end());
     }
     return T;
@@ -1204,6 +1212,156 @@ float cls_contour_field(const ClsValue &v, float cl)
     // An allowed cell beyond every null toy sits at its lower bound CLs >= p1.
     const float c = v.beyond_null ? v.p1 : v.cls;
     return std::log10(std::max(c, 1e-6f)) - std::log10(1.0f - cl);
+}
+
+std::pair<float, Eigen::VectorXf> null_reference_fit(PROmetric &metric, const PROmodel &model, const PROsyst &systs,
+                                                     const Eigen::VectorXf &null_phys, const PROfitterConfig &fitconfig,
+                                                     uint32_t seed)
+{
+    const size_t nphys = model.nparams, nspline = systs.GetNSplines();
+    Eigen::VectorXf lb((int)(nphys + nspline)), ub((int)(nphys + nspline)), x0 = Eigen::VectorXf::Zero((int)(nphys + nspline));
+    for (size_t j = 0; j < nphys; ++j) lb((int)j) = ub((int)j) = x0((int)j) = null_phys((int)j);
+    for (size_t si = 0; si < nspline; ++si) {
+        const int j = (int)(nphys + si);
+        lb(j) = systs.spline_has_restrict[si] ? systs.spline_restrict_lo[si] : systs.spline_lo[si];
+        ub(j) = systs.spline_has_restrict[si] ? systs.spline_restrict_hi[si] : systs.spline_hi[si];
+        if (si < (size_t)systs.spline_centers.size()) x0(j) = std::min(std::max(systs.spline_centers(si), lb(j)), ub(j));
+    }
+    auto r = pinned_physics_fit(metric, lb, ub, fitconfig, seed, {x0});
+    metric.freeParams();
+    return r;
+}
+
+// ---- freq-cls cell lists ------------------------------------------------
+
+bool read_cell_list(const std::string &path, const PEBank &bank, std::vector<uint8_t> &mask, int &n_unknown)
+{
+    std::ifstream in(path);
+    if (!in.is_open()) {
+        log<LOG_ERROR>(L"%1% || cannot open the cell list %2%.") % __func__ % path.c_str();
+        return false;
+    }
+    std::unordered_map<uint64_t, int> index;
+    for (int c = 0; c < bank.n_cells; ++c)
+        index[cell_footprint_key(bank.cell_i_bl[(size_t)c], bank.cell_j_bl[(size_t)c], bank.cell_step[(size_t)c])] = c;
+    mask.assign((size_t)bank.n_cells, 0);
+    n_unknown = 0;
+    std::string line;
+    int lineno = 0;
+    while (std::getline(in, line)) {
+        ++lineno;
+        const size_t hash = line.find('#');
+        if (hash != std::string::npos) line.resize(hash);
+        std::istringstream ls(line);
+        int i = 0, j = 0, step = 0;
+        if (!(ls >> i)) continue;
+        if (!(ls >> j >> step)) {
+            log<LOG_ERROR>(L"%1% || %2% line %3%: expected \"i_bl j_bl step\".") % __func__ % path.c_str() % lineno;
+            return false;
+        }
+        const auto it = index.find(cell_footprint_key(i, j, step));
+        if (it == index.end()) ++n_unknown;
+        else mask[(size_t)it->second] = 1;
+    }
+    return true;
+}
+
+bool write_cell_list(const std::string &path, const PEBank &bank, const std::vector<uint8_t> &mask,
+                     const std::string &header)
+{
+    FILE *f = std::fopen(path.c_str(), "w");
+    if (!f) {
+        log<LOG_ERROR>(L"%1% || cannot write %2%.") % __func__ % path.c_str();
+        return false;
+    }
+    std::fprintf(f, "# %s\n# i_bl j_bl step (cell footprint on the finest grid)\n", header.c_str());
+    for (int c = 0; c < bank.n_cells; ++c)
+        if (mask[(size_t)c])
+            std::fprintf(f, "%d %d %d\n", bank.cell_i_bl[(size_t)c], bank.cell_j_bl[(size_t)c], bank.cell_step[(size_t)c]);
+    std::fclose(f);
+    return true;
+}
+
+void dilate_cell_list(const PEBank &bank, std::vector<uint8_t> &mask, int halo)
+{
+    // Two cells touch when their footprints share at least a corner.
+    auto touch = [&](int a, int b) {
+        const int ia = bank.cell_i_bl[(size_t)a], ja = bank.cell_j_bl[(size_t)a], sa = bank.cell_step[(size_t)a];
+        const int ib = bank.cell_i_bl[(size_t)b], jb = bank.cell_j_bl[(size_t)b], sb = bank.cell_step[(size_t)b];
+        return ia <= ib + sb && ib <= ia + sa && ja <= jb + sb && jb <= ja + sa;
+    };
+    for (int h = 0; h < halo; ++h) {
+        std::vector<uint8_t> grown = mask;
+        for (int a = 0; a < bank.n_cells; ++a) {
+            if (!mask[(size_t)a]) continue;
+            for (int b = 0; b < bank.n_cells; ++b)
+                if (!grown[(size_t)b] && touch(a, b)) grown[(size_t)b] = 1;
+        }
+        mask.swap(grown);
+    }
+}
+
+std::vector<uint8_t> uncertain_band_cells(const PEBank &bank, const BrazilArchive &arc,
+                                          const std::vector<float> &cl_targets, int min_alt, int min_null,
+                                          int &n_full)
+{
+    std::vector<size_t> full;
+    for (size_t t = 0; t < arc.per_throw_dchi2.size(); ++t) {
+        const auto &row = arc.per_throw_dchi2[t];
+        if ((int)row.size() == bank.n_cells && std::all_of(row.begin(), row.end(), [](float v) { return std::isfinite(v); }))
+            full.push_back(t);
+    }
+    n_full = (int)full.size();
+    std::vector<uint8_t> mask((size_t)bank.n_cells, 0);
+    const ClsTables tables = build_cls_tables(bank, &arc);
+    for (int c = 0; c < bank.n_cells; ++c) {
+        // Undecidable verdicts do not count: the band leaves them out of a cell's fraction.
+        for (float cl : cl_targets) {
+            bool seen_in = false, seen_out = false;
+            for (size_t t : full) {
+                const int v = cls_verdict(cls_at(tables, c, arc.per_throw_dchi2[t][(size_t)c], min_alt, min_null), cl);
+                if (v >= 0) (v == 1 ? seen_out : seen_in) = true;
+                if (seen_in && seen_out) break;
+            }
+            if (full.empty() || (seen_in && seen_out)) { mask[(size_t)c] = 1; break; }
+        }
+    }
+    return mask;
+}
+
+std::vector<uint8_t> cls_topup_cells(const ClsTables &tables, const std::vector<float> &dchi2_obs,
+                                     const std::vector<float> &cl_targets, int min_alt, int min_null, float k)
+{
+    const size_t n_cells = tables.alt.size();
+    std::vector<uint8_t> mask(n_cells, 0);
+    auto near = [&](const ClsValue &v, float cl, bool undecided_counts) {
+        if (cls_verdict(v, cl) < 0) return undecided_counts || !v.decidable;
+        if (v.beyond_null || v.beyond_alt) return false;
+        return std::abs(v.cls - (1.0f - cl)) < k * v.cls_err;
+    };
+    static const float kQuantiles[5] = {0.025f, 0.16f, 0.5f, 0.84f, 0.975f};
+    for (size_t c = 0; c < n_cells; ++c) {
+        // An undecidable observed verdict needs toys; one at a band quantile only matters when
+        // the cell's other verdicts disagree, which the distance test catches.
+        std::vector<float> stats;
+        const bool have_obs = c < dchi2_obs.size() && std::isfinite(dchi2_obs[c]);
+        if (have_obs) stats.push_back(dchi2_obs[c]);
+        // The statistic at each band quantile: where CLs crosses 1 - CL there, that band line crosses the cell.
+        const auto &null = tables.null[c];
+        if (!null.empty())
+            for (float q : kQuantiles) {
+                const float pos = q * (float)(null.size() - 1);
+                const size_t lo = (size_t)std::floor(pos), hi = std::min(lo + 1, null.size() - 1);
+                stats.push_back(null[lo] + (pos - (float)lo) * (null[hi] - null[lo]));
+            }
+        bool flag = stats.empty();
+        for (size_t i = 0; i < stats.size() && !flag; ++i) {
+            const ClsValue v = cls_at(tables, (int)c, stats[i], min_alt, min_null);
+            for (float cl : cl_targets) if (near(v, cl, have_obs && i == 0)) { flag = true; break; }
+        }
+        mask[c] = flag ? 1 : 0;
+    }
+    return mask;
 }
 
 } // namespace afc

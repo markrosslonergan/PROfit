@@ -1290,7 +1290,7 @@ highlights:
 
 ```
 ------ PROfitter Specific Parameters ------
-  n_latin_points          : Number of Latin hypercube points sampled across all parameters
+  n_latin_points          : Number of Latin hypercube points sampled across all parameters (0 = descend from the seeds only)
   latin_diversity_factor  : 0 = no distance weighting, 1 = most diverse points
   latin_phys_only         : 1 = LHS samples physics only, nuisances start at centers (grad-* presets)
   n_localfit              : Total number of L-BFGS-B fits after PSO
@@ -2290,8 +2290,9 @@ Rules and costs:
   expected band is data-dependent too: each cell's toys carry the data's ẑ.
   `observed` adds a ẑ map (`_cls_observed_zhat_<z>.pdf`) and `zhat_<z>` columns to
   `_cls_observed.txt`. The profiled observed Δχ² never exceeds the `--fix z` one at
-  any cell (suite t96). Each toy fit at a cell costs more than with z pinned: the
-  ladder scan over z plus a few descents. `--profile-mode pinned` keeps the earlier
+  any cell (suite t96). Each toy fit at a cell costs more than with z pinned (35×
+  with the `fast` preset on the fake 3+1 sample, MC-stat covariance only); see
+  *Speeding up freq-cls* below. `--profile-mode pinned` keeps the earlier
   statistic, z held at ẑ(cell) in every fit and not refitted per toy. It must be the
   same at every stage.
   Two differences from the ATLAS/CMS recipe remain. The statistic has the null in
@@ -2333,6 +2334,63 @@ Rules and costs:
 - Grid campaigns work as for fc-adaptive: ship the mesh (and for null-throw jobs
   the merged bank, `_cls_bank.bin` is bundled automatically), use distinct
   `--seed`s, and union the outputs with `merge-bank` / `merge-null`.
+
+#### Speeding up freq-cls
+
+Every option here is off by default; the defaults give the results above.
+
+- **Profiled toy fits** (`--profile-params`). A toy's fit at a cell starts from the
+  cell's ẑ, from z's default, and from the lowest minima of a ladder scan over z's
+  range (40 evaluations), and the scan preset then adds its Latin hypercube, swarm
+  and multistarts. With z the only free physics parameter the ladder already covers
+  its range, so `--scan-fit-options n_latin_points 0` (no Latin hypercube or swarm;
+  descend from the seeds only) gives the same toys: on the fake 3+1 sample the toy
+  means agreed with the full fit to 0.0006 at every cell, with the bank 1.3× and the
+  null throws 1.6× faster (suite t96s). `profile_ladder_scan N` (default 40; 0 = no
+  ladder) and `profile_ladder_keep N` (default 3) set the ladder. Turning the ladder
+  off is only safe when z's profile has one minimum, which you should check on a few
+  cells first: on the fake 3+1 sample, ξ's profile has two branches at small mixing,
+  and without the ladder the toy means moved by up to 2.3 there.
+- **Null throws on some cells only** (`--cell-list`). A null throw is fitted at
+  every cell, but only cells inside the expected band can change any throw's
+  verdict. `--mode null-throws --cell-list auto` fits the first `--null-full-throws`
+  (default 300) throws everywhere, then fits the rest only at the cells where those
+  disagree, plus `--cell-list-halo` (default 1) rings of neighbours; the list is
+  written to `<tag>_<out>_cls_null_cells.txt`. A cell left out of a throw is stored
+  as not evaluated: its p0 comes from the throws fitted there, and in the band each
+  throw that skipped it takes the verdict those throws agree on. A cell counts as
+  uncertain only when the full throws' decided verdicts disagree; undecidable ones
+  do not count, because the band leaves them out anyway. On the suite's t95 setup
+  (same toys, no halo) 6 of 30 cells were listed, and the band, every verdict and
+  every fitted cell's p0 equalled the full run's; on a 328-cell mesh the band was
+  identical in every bin. A file works too (`--cell-list cells.txt`, one cell per
+  line as `i_bl j_bl step`, its footprint on the finest grid; `#` comments); the
+  archive must then already hold throws fitted at every cell. The listed cells do
+  not depend on the data, so this stays blind.
+- **Top-ups where they matter** (`--write-topup-list k`). After `observed`, this
+  writes `<tag>_<out>_cls_topup.txt`: the cells whose CLs, at the observed statistic
+  or at any band quantile (2.5/16/50/84/97.5% of the cell's null throws), lies within
+  k binomial σ of 1 − CL, plus those with an undecidable observed verdict or too few
+  toys. Feed it to `--mode init-bank --cell-list <file>` (more 4ν toys there only;
+  the usual `--n-pe-min`/`--n-pe-max` and layer rules apply) and, for more p0 near
+  the observed line, to `--mode null-throws --cell-list <file>`.
+- **Refining along the observed line** (`--cleanup-observed`). `band-cleanup` refines
+  along the saved band contours; with this flag it also refines along every edge
+  where the observed verdict changes (from `_cls_observed.root`, so run `observed`
+  first). Then merge-mesh, merge-bank, init-bank and null-throws as usual. Merge the
+  cleanup mesh in before merging its bank: merge-bank drops PEs in cells its mesh
+  lacks, and now warns when more than 10% of an input's PEs go that way.
+- **A cheaper first mesh** (`--prepass-target`). `build-mesh` normally refines around
+  the Wilks contours of `--throws` null-thrown datasets, which are not where the CLs
+  lines are. `gauss-cls` refines around the lines Gaussian CLs predicts instead, from
+  one adaptive scan of the null Asimov and no throws. For a symmetric statistic
+  (Δχ²₁ = −Δχ²₀ = −T, width 2√T), quantile n of the expected band
+  (Δχ² = T + 2n√T) reaches CLs = 1 − CL at a fixed T, so the five band lines are
+  contours of the null-Asimov statistic T: at 95%, T = 13.4, 7.44, 3.84, 1.99, 1.11
+  for n = −2 … 2. `gauss-cls-observed` also refines along the observed line
+  predicted the same way, which reads the data. Gaussian CLs is only a guide here
+  (see above), so keep a halo. On the t95 setup the gauss-cls mesh (313 cells)
+  reproduced a fine 32×32 reference band as well as the Wilks mesh did (328 cells).
 
 ---
 

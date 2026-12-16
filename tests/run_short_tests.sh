@@ -1193,6 +1193,38 @@ fi
 # The band from 200 null throws has contours to refine around.
 run_test_tag t95fclscleanup  t95cls --use-fake-data "${LIN[@]}" "${CLS[@]}" --mode band-cleanup --n-pe-min 200
 
+# Speed-up options (all opt-in). Masked null throws: the same 200 toys as t95c, fitted at
+# every cell for the first 50, then only where those 50 disagree (no halo). Every verdict
+# and the p0 of every listed cell must equal the full run's, and some cells must be skipped.
+cp "${TAG}_t95cls_mesh.bin" "${TAG}_t95m_mesh.bin" 2>/dev/null
+cp "${TAG}_t95cls_cls_bank.bin" "${TAG}_t95m_cls_bank.bin" 2>/dev/null
+run_test_tag t95hclsmasknull t95m --use-fake-data "${LIN[@]}" "${CLS[@]}" --mode null-throws --n-null-throws 200 --n-pe-min 200 --cell-list auto --null-full-throws 50 --cell-list-halo 0
+run_test_tag t95iclsmaskobs  t95m --use-fake-data "${LIN[@]}" "${CLS[@]}" --mode observed --n-pe-min 200 --write-topup-list 2
+if paste <(grep -v '^#' "${TAG}_t95cls_cls_observed.txt" 2>/dev/null) <(grep -v '^#' "${TAG}_t95m_cls_observed.txt" 2>/dev/null) \
+   | awk '{ h=NF/2; n++; if ($9 != $(h+9)) skipped++; else if ($4 != $(h+4)) bad++; if ($14 != $(h+14)) bad++ }
+          END { exit !(n > 0 && skipped > 0 && bad == 0) }'; then
+    note "PASS  t95jclsmask  (masked null throws: same verdicts everywhere, same p0 where fitted, some cells skipped)"
+    PASS=$((PASS+1))
+else
+    note "FAIL  t95jclsmask  (masked null throws changed a verdict or a fitted cell's p0, or skipped nothing)"
+    FAIL=$((FAIL+1))
+fi
+# Top-up of observed's near-threshold cells only: exactly the listed cells gain 4nu toys.
+cp "${TAG}_t95m_cls_observed.txt" "${TAG}_t95m_cls_observed_before.txt" 2>/dev/null
+run_test_tag t95kclstopup    t95m --use-fake-data "${LIN[@]}" "${CLS[@]}" --mode init-bank --n-pe-min 50 --n-pe-max 1000 --cell-list "${TAG}_t95m_cls_topup.txt"
+run_test_tag t95lclstopobs   t95m --use-fake-data "${LIN[@]}" "${CLS[@]}" --mode observed --n-pe-min 200
+NTOP=$(grep -vc '^#' "${TAG}_t95m_cls_topup.txt" 2>/dev/null)
+if paste <(grep -v '^#' "${TAG}_t95m_cls_observed_before.txt" 2>/dev/null) <(grep -v '^#' "${TAG}_t95m_cls_observed.txt" 2>/dev/null) \
+   | awk -v ntop="${NTOP:-0}" '{ h=NF/2; if ($(h+8) > $8) up++; if ($(h+8) < $8) down++ } END { exit !(ntop > 0 && up == ntop && down == 0) }'; then
+    note "PASS  t95mclstopup  (init-bank --cell-list: exactly the ${NTOP} listed cells gained toys)"
+    PASS=$((PASS+1))
+else
+    note "FAIL  t95mclstopup  (the cells that gained toys are not the ${NTOP} listed ones)"
+    FAIL=$((FAIL+1))
+fi
+run_test_tag t95nclscleanobs t95cls --use-fake-data "${LIN[@]}" "${CLS[@]}" --mode band-cleanup --n-pe-min 200 --cleanup-observed
+run_test_tag t95oclsgaussmesh t95g --use-fake-data "${LIN[@]}" "${CLS[@]}" --mode build-mesh --prepass-target gauss-cls
+
 # Profiled third parameter (MicroBooNE): xi fitted to the data once per cell and held
 # there. On an injected signal, the same mesh run with xi profiled and with xi fixed at
 # its CV: the profiled observed statistic is a minimum over xi, so it can never exceed
@@ -1201,9 +1233,12 @@ COMMON=(-x local_3p1.xml -t "${TAG}3p1" -n 1 -v 2 --seed 405 --preset fast)
 P3=(--use-fake-data --syst-list MCStat -i dmsq 1 sinsq2thmue 0.003 xi 1)
 CLS3=(freq-cls --throws 2 --prepass-amr-initial 3 3 --prepass-amr-levels 1 --p-thresh 0.33 --baseline-level 1 "${AX3[@]}")
 run_test_tag t96aclsprofmesh  t96clsp "${P3[@]}" "${CLS3[@]}" --profile-params xi --mode build-mesh
-run_test_tag t96bclsprofbank  t96clsp "${P3[@]}" "${CLS3[@]}" --profile-params xi --mode init-bank --n-pe-min 50 --n-pe-max 100
-run_test_tag t96cclsprofnull  t96clsp "${P3[@]}" "${CLS3[@]}" --profile-params xi --mode null-throws --n-null-throws 30 --n-pe-min 50
-run_test_tag t96dclsprofobs   t96clsp "${P3[@]}" "${CLS3[@]}" --profile-params xi --mode observed --n-pe-min 50
+# xi is refitted in every toy fit: the ladder seeds already cover its range, so a lean
+# scan fit gives the same toy results (1e-5 rel.) at ~1/10 of the fast preset's cost.
+LEAN=(--scan-fit-options n_latin_points 10 n_swarm_iterations 1 n_localfit 4)
+run_test_tag t96bclsprofbank  t96clsp "${P3[@]}" "${LEAN[@]}" "${CLS3[@]}" --profile-params xi --mode init-bank --n-pe-min 50 --n-pe-max 100
+run_test_tag t96cclsprofnull  t96clsp "${P3[@]}" "${LEAN[@]}" "${CLS3[@]}" --profile-params xi --mode null-throws --n-null-throws 30 --n-pe-min 50
+run_test_tag t96dclsprofobs   t96clsp "${P3[@]}" "${LEAN[@]}" "${CLS3[@]}" --profile-params xi --mode observed --n-pe-min 50
 cp "${TAG}3p1_t96clsp_mesh.bin" "${TAG}3p1_t96clsf_mesh.bin" 2>/dev/null
 run_test_tag t96eclsfixbank   t96clsf "${P3[@]}" --fix xi "${CLS3[@]}" --mode init-bank --n-pe-min 50 --n-pe-max 100
 run_test_tag t96fclsfixnull   t96clsf "${P3[@]}" --fix xi "${CLS3[@]}" --mode null-throws --n-null-throws 30 --n-pe-min 50
@@ -1240,6 +1275,23 @@ else
     FAIL=$((FAIL+1))
 fi
 expect_fail_tag t96oclsmodemix t96clsq "${P3[@]}" "${CLS3[@]}" --profile-params xi --mode observed --n-pe-min 50
+# Seeds-only profiled fits (n_latin_points 0, ladder kept) on the same toys: the toy means
+# match the lean fit's at every cell. (Without the ladder they do not: xi's profile has two
+# branches at small mixing.)
+cp "${TAG}3p1_t96clsp_mesh.bin" "${TAG}3p1_t96clss_mesh.bin" 2>/dev/null
+SEEDS=(--scan-fit-options n_latin_points 0)
+run_test_tag t96pclsseedbank t96clss "${P3[@]}" "${SEEDS[@]}" "${CLS3[@]}" --profile-params xi --mode init-bank --n-pe-min 50 --n-pe-max 100
+run_test_tag t96qclsseednull t96clss "${P3[@]}" "${SEEDS[@]}" "${CLS3[@]}" --profile-params xi --mode null-throws --n-null-throws 30 --n-pe-min 50
+run_test_tag t96rclsseedobs  t96clss "${P3[@]}" "${SEEDS[@]}" "${CLS3[@]}" --profile-params xi --mode observed --n-pe-min 50
+if paste <(grep -v '^#' "${TAG}3p1_t96clsp_cls_observed.txt" 2>/dev/null) <(grep -v '^#' "${TAG}3p1_t96clss_cls_observed.txt" 2>/dev/null) \
+   | awk '{ h=NF/2; n++; for (i = 10; i <= 11; ++i) { d = $i - $(h+i); if (d > 0.01 || d < -0.01) bad++ } }
+          END { exit !(n > 0 && bad == 0) }'; then
+    note "PASS  t96sclsseeds  (n_latin_points 0: toy means within 0.01 of the lean fit's at every cell)"
+    PASS=$((PASS+1))
+else
+    note "FAIL  t96sclsseeds  (seeds-only profiled fits moved a cell's toy means by more than 0.01)"
+    FAIL=$((FAIL+1))
+fi
 COMMON=("${SAVED_COMMON[@]}")
 
 note "----------------------------------------------------------------------"

@@ -1,3 +1,4 @@
+#include <optional>
 #include "PROfitter.h"
 #include "PROlog.h"
 #include "PROmetric.h"
@@ -448,9 +449,21 @@ float PROfitter::Fit(PROmetric &metric, const std::vector<Eigen::VectorXf> &seed
     std::normal_distribution<float> d;
     std::uniform_real_distribution<float> d_uni(0.0, 1.0);
 
+    // n_latin_points 0: no Latin hypercube and no swarm, only the seeds and fixed seeds.
+    // A fit with neither still needs a start point, so it falls back to one Latin point.
+    const bool have_seeds = seed_points.size()>0 && seed_points.front().size()>0;
+    int n_lhs = fitconfig.n_latin_points;
+    if(n_lhs <= 0 && !have_seeds && fixed_seeds.empty()) {
+        static std::atomic<bool> warned{false};
+        if(!warned.exchange(true))
+            log<LOG_WARNING>(L"%1% || n_latin_points is 0 but a fit has no seed points: it uses one Latin hypercube point.") % __func__;
+        n_lhs = 1;
+    }
+    const bool seeds_only = n_lhs <= 0;
+
     //n_latin_points is how many initial latin cube points, sampled on the unit
     //cube and then mapped onto the full [lb, ub] fit box.
-    std::vector<std::vector<float>> latin_samples = latin_hypercube_sampling(fitconfig.n_latin_points, ub.size(), d_uni,rng);
+    std::vector<std::vector<float>> latin_samples = latin_hypercube_sampling(std::max(n_lhs, 0), ub.size(), d_uni,rng);
     recenter_latin_samples(latin_samples, ub, lb);
     const Eigen::Index n_phys_dims = (Eigen::Index)metric.GetModel().nparams;
     // A model without physics parameters has no physics space to sample: a physics-only LHS 
@@ -470,7 +483,7 @@ float PROfitter::Fit(PROmetric &metric, const std::vector<Eigen::VectorXf> &seed
             for(Eigen::Index i = n_phys_dims; i < (Eigen::Index)pt.size(); ++i)
                 pt[i] = std::min(std::max(0.0f, lb(i)), ub(i));
     }
-    if(seed_points.size()>0 && seed_points.front().size()>0){
+    if(have_seeds){
         log<LOG_INFO>(L"%1% || Seed point passed in. Being included.") % __func__  ;
         for(auto & pt: seed_points){
             std::vector<float> std_vec(pt.data(), pt.data() + pt.size());
@@ -483,12 +496,12 @@ float PROfitter::Fit(PROmetric &metric, const std::vector<Eigen::VectorXf> &seed
 
 
     std::vector<float> chi2s_multistart;
-    chi2s_multistart.reserve(fitconfig.n_latin_points);
+    chi2s_multistart.reserve(std::max(n_lhs, 0));
 
-    log<LOG_INFO>(L"%1% || Starting MultiGlobal runs (i.e latin hypercube runs, pure chi^2 no grad) : %2%") % __func__ % fitconfig.n_latin_points ;
+    log<LOG_INFO>(L"%1% || Starting MultiGlobal runs (i.e latin hypercube runs, pure chi^2 no grad) : %2%") % __func__ % n_lhs ;
     auto latin_t0 = tim_on ? std::chrono::steady_clock::now()
                            : std::chrono::steady_clock::time_point{};
-    for(int s = 0; s < fitconfig.n_latin_points; s++){
+    for(int s = 0; s < n_lhs; s++){
         Eigen::VectorXf x = Eigen::Map<Eigen::VectorXf>(latin_samples[s].data(), latin_samples[s].size());
         Eigen::VectorXf grad = Eigen::VectorXf::Constant(x.size(), 0);
         float fx =  metric(x, grad, false);
@@ -503,9 +516,11 @@ float PROfitter::Fit(PROmetric &metric, const std::vector<Eigen::VectorXf> &seed
     }
     //Sort so we can take the best N_localfits for further zoning with a PSO
     //std::vector<int> best_multistart = sorted_indices(chi2s_multistart);    
-    std::vector<int> best_multistart = select_diverse_best(chi2s_multistart, latin_samples, fitconfig.n_swarm_particles, ub, lb, fitconfig.latin_diversity_factor); 
-
-    log<LOG_INFO>(L"%1% || Best Point after latin hypercube has chi^2 %2% with pts  : %3% ") % __func__ % chi2s_multistart[best_multistart[0]] % latin_samples[best_multistart[0]];
+    std::vector<int> best_multistart;
+    if(!seeds_only) {
+        best_multistart = select_diverse_best(chi2s_multistart, latin_samples, fitconfig.n_swarm_particles, ub, lb, fitconfig.latin_diversity_factor);
+        log<LOG_INFO>(L"%1% || Best Point after latin hypercube has chi^2 %2% with pts  : %3% ") % __func__ % chi2s_multistart[best_multistart[0]] % latin_samples[best_multistart[0]];
+    }
 
     std::string swarm_string = "";
     std::vector<std::vector<float>> swarm_start_points;
@@ -524,11 +539,14 @@ float PROfitter::Fit(PROmetric &metric, const std::vector<Eigen::VectorXf> &seed
 
     auto pso_t0 = tim_on ? std::chrono::steady_clock::now()
                          : std::chrono::steady_clock::time_point{};
-    PROswarm PSO(metric, rng, swarm_start_points, lb, ub , fitconfig.n_swarm_iterations);
-    if(run_progress){
-        PSO.runSwarm(metric,rng,fitconfig, progress);
-    }else{
-        PSO.runSwarm(metric,rng,fitconfig);
+    std::optional<PROswarm> PSO;
+    if(!seeds_only) {
+        PSO.emplace(metric, rng, swarm_start_points, lb, ub , fitconfig.n_swarm_iterations);
+        if(run_progress){
+            PSO->runSwarm(metric,rng,fitconfig, progress);
+        }else{
+            PSO->runSwarm(metric,rng,fitconfig);
+        }
     }
     if (tim_on) {
         const auto dt = std::chrono::duration_cast<std::chrono::microseconds>(
@@ -553,11 +571,12 @@ float PROfitter::Fit(PROmetric &metric, const std::vector<Eigen::VectorXf> &seed
     size_t n_fail_pso = 0, n_fail_seed = 0, n_fail_latin = 0, n_latin_starts = 0;
 
     bool success = false;
-    best_fit = PSO.getGlobalBestPosition();
-    chimin = PSO.getGlobalBestScore();
+    // Seeds only: the best fit starts empty and the seeds' own chi2 fill it.
+    best_fit = seeds_only ? Eigen::VectorXf() : PSO->getGlobalBestPosition();
+    chimin = seeds_only ? std::numeric_limits<float>::infinity() : PSO->getGlobalBestScore();
 
 
-    log<LOG_INFO>(L"%1% || Starting local fit of best swarm point. ") % __func__ ;
+    if(!seeds_only) log<LOG_INFO>(L"%1% || Starting local fit of best swarm point. ") % __func__ ;
 
     // NOTE on exception handling in the local-fit blocks below: the solver is
     // called directly inside the attempt loop's try. A throwing attempt leaves
@@ -565,11 +584,11 @@ float PROfitter::Fit(PROmetric &metric, const std::vector<Eigen::VectorXf> &seed
     // retry, and never feed fx/x into the best-fit bookkeeping. (Previously an
     // inner catch swallowed every exception: retries could never happen and an
     // uninitialized fx could be recorded as the best chi².)
-    for (size_t attempt = 1; attempt <= fitconfig.n_max_local_retries; ++attempt) {
+    for (size_t attempt = 1; !seeds_only && attempt <= fitconfig.n_max_local_retries; ++attempt) {
         if(run_progress)progress->increment_bar(2);
 
         try {
-            x = PSO.getGlobalBestPosition();
+            x = PSO->getGlobalBestPosition();
             log<LOG_INFO>(L"%1% || Starting local minimization attempt %2%/%3%") % __func__ % attempt % fitconfig.n_max_local_retries;
 
             niter = localMinimize(metric, x, fx, lb, ub);
@@ -598,7 +617,7 @@ float PROfitter::Fit(PROmetric &metric, const std::vector<Eigen::VectorXf> &seed
         }
     }
 
-    if (!success) {
+    if (!success && !seeds_only) {
         // best_fit/chimin already hold the PSO best (set above); nothing valid
         // came out of the local attempts.
         ++n_fail_pso;
@@ -610,12 +629,11 @@ float PROfitter::Fit(PROmetric &metric, const std::vector<Eigen::VectorXf> &seed
     // Ordering × octant seeding: every passed-in seed and the best Latin/swarm point are also
     // refined from their four ordering/octant variants. The variants are extra descents, so
     // fudge (the Latin budget the seeds consume) still counts only the passed-in seeds.
-    const bool have_seeds = seed_points.size()>0 && seed_points.front().size()>0;
     std::vector<Eigen::VectorXf> seed_list;
     if(have_seeds) seed_list = seed_points;
     if(fitconfig.ordering_octant_seeds) {
         std::vector<Eigen::VectorXf> starts = seed_list;
-        starts.push_back(PSO.getGlobalBestPosition());
+        if(PSO) starts.push_back(PSO->getGlobalBestPosition());
         for(const Eigen::VectorXf &st : starts)
             for(Eigen::VectorXf &v : degenerateSeedVariants(metric, st, lb, ub)) seed_list.push_back(std::move(v));
         log<LOG_DEBUG>(L"%1% || Ordering x octant seeding: %2% extra start points") % __func__ % (seed_list.size() - (have_seeds ? seed_points.size() : 0));
@@ -831,6 +849,27 @@ float PROfitter::Fit(PROmetric &metric, const std::vector<Eigen::VectorXf> &seed
 
     // Ordering × octant polish: refine once more from each variant of the best point, so every
     // ordering/octant basin is tried from the fit's own minimum (3 extra descents per fit).
+    // Seeds only, with every fixed seed skipped: nothing has been fitted yet, so
+    // descend once from the box point closest to the model defaults and the prior centres.
+    if(best_fit.size() == 0) {
+        Eigen::VectorXf x0 = Eigen::VectorXf::Zero(lb.size());
+        const PROmodel &model = metric.GetModel();
+        for(Eigen::Index i = 0; i < n_phys_dims && i < (Eigen::Index)model.default_val.size(); ++i) x0(i) = model.default_val(i);
+        x0 = x0.cwiseMax(lb).cwiseMin(ub);
+        Eigen::VectorXf g0 = Eigen::VectorXf::Zero(x0.size());
+        best_fit = x0;
+        chimin = metric(x0, g0, false);
+        try {
+            x = x0;
+            niter = localMinimize(metric, x, fx, lb, ub);
+            total_lbfgs_iterations += (size_t)std::max(niter, 0);
+            if(fx < chimin) { best_fit = x; chimin = fx; }
+        } catch (const std::exception &except) {
+            exception_string_map[std::string(except.what())]++;
+            fit_exception_counts[std::string(except.what())]++;
+        }
+    }
+
     if(fitconfig.ordering_octant_polish) {
         for(const Eigen::VectorXf &v : degenerateSeedVariants(metric, best_fit, lb, ub)) {
             Eigen::VectorXf g0 = Eigen::VectorXf::Zero(v.size());
@@ -1487,6 +1526,7 @@ std::vector<Eigen::VectorXf> PROfit::ProfileLadderSeeds(PROmetric &metric, const
                                                         const std::vector<uint8_t> &free_mask,
                                                         int n_scan, int n_keep) {
     std::vector<Eigen::VectorXf> seeds;
+    if(n_scan <= 0 || n_keep <= 0) return seeds;
     Eigen::VectorXf grad = Eigen::VectorXf::Zero(base.size());
     for(size_t j = 0; j < free_mask.size(); ++j) {
         if(!free_mask[j]) continue;

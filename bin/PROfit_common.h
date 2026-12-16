@@ -268,6 +268,12 @@ struct PROpt {
     std::vector<float> cls_prepass_contour_levels = {3.0f, 6.0f, 15.0f};
     std::map<std::string, float> cls_null_point;
     std::string cls_profile_mode = "per-fit";
+    std::string cls_cell_list = "";
+    int   cls_null_full_throws = 300;
+    int   cls_cell_list_halo = 1;
+    float cls_write_topup_list = 0.0f;
+    bool  cls_cleanup_observed = false;
+    std::string cls_prepass_target = "wilks";
     bool hmc = false;
 
     std::string gradient_mode_str = "";

@@ -380,6 +380,116 @@ std::vector<PROmesh::AMRResult> generate_throws(
 }
 
 // ====================================================================
+//  Section 2b — gauss_cls_prepass (freq-cls, --prepass-target gauss-cls)
+// ====================================================================
+
+namespace {
+    // Gaussian CLs of a symmetric statistic: H1 at -T, H0 at +T, both of width 2 sqrt T.
+    double gauss_cls(double d, double t) {
+        const double s = 2.0 * std::sqrt(std::max(t, 1e-12)) * std::sqrt(2.0);
+        const double p1 = 0.5 * std::erfc((d + t) / s), p0 = 0.5 * std::erfc((d - t) / s);
+        if (!(p0 > 0.0)) return 0.0;
+        return p1 / p0;
+    }
+}
+
+float gauss_cls_expected_level(float alpha, int n)
+{
+    // CLs at D = T + 2n sqrt T: [1 - Phi(n + sqrt T)] / [1 - Phi(n)], decreasing in T.
+    auto cls_n = [n](double r) { return std::erfc((n + r) / std::sqrt(2.0)) / std::erfc(n / std::sqrt(2.0)); };
+    double lo = 0.0, hi = 40.0;
+    for (int it = 0; it < 100; ++it) {
+        const double mid = 0.5 * (lo + hi);
+        (cls_n(mid) > alpha ? lo : hi) = mid;
+    }
+    const double r = 0.5 * (lo + hi);
+    return (float)(r * r);
+}
+
+std::vector<PROmesh::AMRResult> gauss_cls_prepass(
+    const PROconfig &config,
+    const PROpeller &prop,
+    const PROsyst   &systs,
+    const PROmodel  &model,
+    const PROfitterConfig &fitconfig,
+    const Eigen::VectorXf &null_params,
+    const PROdata *observed_data,
+    const AdaptiveFCConfig &acfg,
+    int nthreads,
+    size_t xaxis_idx, size_t yaxis_idx)
+{
+    const Eigen::VectorXf null_phys = null_params.head((Eigen::Index)model.nparams);
+    const PROspec cv = FillSpectra(config, prop, systs, model, null_params, acfg.binned, config.i_prime);
+    const Eigen::VectorXf asimov_spec = CollapseMatrix(config, cv.Spec());
+    const PROdata asimov(asimov_spec, asimov_spec.array().sqrt());
+    const PROmetric::EvalStrategy strat = acfg.binned ? PROmetric::BinnedChi2 : PROmetric::EventByEvent;
+    std::uniform_int_distribution<uint32_t> dseed(0, std::numeric_limits<uint32_t>::max());
+    auto null_fit = [&](const PROdata &d) {
+        std::unique_ptr<PROmetric> m = MakeMetric(acfg.chi2, config, prop, &systs, model, d, strat, acfg.shape_only);
+        return null_reference_fit(*m, model, systs, null_phys, fitconfig, dseed(PROseed::global_rng));
+    };
+    const auto ref_a = null_fit(asimov);
+
+    const float x_lo_t = acfg.logx ? std::log10(acfg.x_lo) : acfg.x_lo;
+    const float x_hi_t = acfg.logx ? std::log10(acfg.x_hi) : acfg.x_hi;
+    const float y_lo_t = acfg.logy ? std::log10(acfg.y_lo) : acfg.y_lo;
+    const float y_hi_t = acfg.logy ? std::log10(acfg.y_hi) : acfg.y_hi;
+    PROmesh::AMROptions opts;
+    opts.initial_nx    = acfg.prepass_amr_initial_x;
+    opts.initial_ny    = acfg.prepass_amr_initial_y;
+    opts.max_levels    = acfg.prepass_amr_levels;
+    opts.delta_widen   = acfg.prepass_delta_widen;
+    opts.produce_dense = true;
+
+    // The expected band: levels T_n of the null-Asimov statistic.
+    opts.contour_levels.clear();
+    std::string levels_txt;
+    for (float cl : acfg.cl_targets)
+        for (int n = -2; n <= 2; ++n) {
+            opts.contour_levels.push_back(gauss_cls_expected_level(1.0f - cl, n));
+            levels_txt += " " + std::to_string(opts.contour_levels.back());
+        }
+    opts.global_min_chi2 = ref_a.first;
+    log<LOG_INFO>(L"%1% || gauss-cls prepass: null Asimov chi2 at the null = %2%; expected band levels of its delta "
+                  L"chi2 (n = -2..2 per CL):%3%.") % __func__ % ref_a.first % levels_txt.c_str();
+    std::vector<PROmesh::AMRResult> out;
+    out.push_back(run_wilks_prepass(config, prop, systs, model, asimov, fitconfig,
+                                    acfg.chi2, !acfg.binned, acfg.shape_only, xaxis_idx, yaxis_idx,
+                                    x_lo_t, x_hi_t, y_lo_t, y_hi_t, opts, nthreads, {ref_a.second}));
+    out.back().bestfit_map.clear();
+
+    if (observed_data) {
+        // The observed line: -log10 of the Gaussian CLs of the data's statistic, which needs
+        // both the data's and the null Asimov's statistic at every point.
+        const auto ref_d = null_fit(*observed_data);
+        const float chi2_null_a = ref_a.first, chi2_null_d = ref_d.first;
+        auto eval_fn = [&, chi2_null_a, chi2_null_d](const PROmesh::EvalRequest &req) -> PROmesh::EvalResult {
+            thread_local std::unique_ptr<PROmetric> m_data, m_asimov;
+            if (!m_data) {
+                m_data = MakeMetric(acfg.chi2, config, prop, &systs, model, *observed_data, strat, acfg.shape_only);
+                m_asimov = MakeMetric(acfg.chi2, config, prop, &systs, model, asimov, strat, acfg.shape_only);
+            }
+            PROmesh::EvalResult r = PROmesh::pinned_scan_eval(*m_data, fitconfig, xaxis_idx, yaxis_idx, req);
+            const PROmesh::EvalResult ra = PROmesh::pinned_scan_eval(*m_asimov, fitconfig, xaxis_idx, yaxis_idx, req);
+            const double cls = gauss_cls((double)r.chi2 - chi2_null_d, (double)ra.chi2 - chi2_null_a);
+            r.chi2 = (float)std::max(0.0, -std::log10(std::max(cls, 1e-30)));
+            return r;
+        };
+        PROmesh::AMROptions obs_opts = opts;
+        obs_opts.nthreads = nthreads;
+        obs_opts.contour_levels.clear();
+        for (float cl : acfg.cl_targets) obs_opts.contour_levels.push_back(-std::log10(1.0f - cl));
+        obs_opts.global_min_chi2 = 0.0f;
+        obs_opts.initial_seed_points = {ref_d.second};
+        log<LOG_INFO>(L"%1% || gauss-cls prepass: data chi2 at the null = %2%; refining along the observed CLs = 1 - CL "
+                      L"line too.") % __func__ % ref_d.first;
+        out.push_back(PROmesh::run_amr(eval_fn, x_lo_t, x_hi_t, y_lo_t, y_hi_t, obs_opts));
+        out.back().bestfit_map.clear();
+    }
+    return out;
+}
+
+// ====================================================================
 //  Section 3 — build_meta_mesh
 //
 //  Aggregates per-throw AMRResults into a MetaMesh by counting, at each

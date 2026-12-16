@@ -293,7 +293,8 @@ static BrazilAggregation aggregate_cls_throws(
         decidable[(size_t)c] = (int)tables.alt[(size_t)c].size() >= min_alt
                             && (int)tables.null[(size_t)c].size() >= min_null;
 
-    // [t][cl][cell]: 1 where the throw's verdict is decided (see cls_verdict).
+    // [t][cl][cell]: 1 where the throw's verdict is decided (see cls_verdict), 2 where the
+    // throw was not evaluated at the cell (--cell-list, NaN in the archive).
     std::vector<std::vector<std::vector<uint8_t>>> decided(
         (size_t)n_total,
         std::vector<std::vector<uint8_t>>((size_t)n_cl, std::vector<uint8_t>((size_t)n_cells, 0)));
@@ -305,6 +306,10 @@ static BrazilAggregation aggregate_cls_throws(
             const auto &dchi2 = arc.per_throw_dchi2[(size_t)t];
             for (int c = 0; c < n_cells; ++c) {
                 if (!decidable[(size_t)c]) continue;
+                if (!std::isfinite(dchi2[(size_t)c])) {
+                    for (int k = 0; k < n_cl; ++k) decided[(size_t)t][(size_t)k][(size_t)c] = 2;
+                    continue;
+                }
                 const ClsValue v = cls_at(tables, c, dchi2[(size_t)c], min_alt, min_null);
                 for (int k = 0; k < n_cl; ++k) {
                     const int verdict = cls_verdict(v, cl_targets[(size_t)k]);
@@ -326,18 +331,47 @@ static BrazilAggregation aggregate_cls_throws(
     const int n_undecidable = n_cells - (int)std::count(decidable.begin(), decidable.end(), (uint8_t)1);
     // A throw whose verdict at a cell is undecidable is left out of that cell's fraction.
     int n_undecided_verdicts = 0;
+    // A throw not evaluated at a cell takes the verdict the evaluated throws there agree on
+    // (--cell-list leaves out only cells where they all agree); counted when they do not.
+    int64_t n_filled = 0;
+    int n_mixed_cells = 0;
+    float max_minority = 0.0f;
     for (int k = 0; k < n_cl; ++k) {
         for (int c = 0; c < n_cells; ++c) {
             if (!decidable[(size_t)c] || n_total == 0) continue;
-            int n_in = 0, n_dec = 0;
+            int n_in = 0, n_dec = 0, n_skipped = 0;
             for (int t = 0; t < n_total; ++t) {
-                if (!decided[(size_t)t][(size_t)k][(size_t)c]) { ++n_undecided_verdicts; continue; }
+                const uint8_t d = decided[(size_t)t][(size_t)k][(size_t)c];
+                if (d == 2) { ++n_skipped; continue; }
+                if (!d) { ++n_undecided_verdicts; continue; }
                 ++n_dec;
                 n_in += agg.per_throw_verdicts[(size_t)t][(size_t)k][(size_t)c];
+            }
+            if (n_skipped > 0 && n_dec > 0) {
+                const uint8_t majority = 2 * n_in >= n_dec ? 1 : 0;
+                const int minority = majority ? n_dec - n_in : n_in;
+                if (minority > 0) {
+                    ++n_mixed_cells;
+                    max_minority = std::max(max_minority, (float)minority / (float)n_dec);
+                }
+                for (int t = 0; t < n_total; ++t)
+                    if (decided[(size_t)t][(size_t)k][(size_t)c] == 2) agg.per_throw_verdicts[(size_t)t][(size_t)k][(size_t)c] = majority;
+                n_in += majority * n_skipped;
+                n_dec += n_skipped;
+                n_filled += n_skipped;
+            } else if (n_skipped > 0) {
+                n_undecided_verdicts += n_skipped;
             }
             if (n_dec > 0) agg.inclusion_frac[(size_t)k][(size_t)c] = (float)n_in / (float)n_dec;
         }
     }
+    if (n_filled > 0)
+        log<LOG_INFO>(L"%1% || freq-cls band: %2% (throw, cell, CL) verdicts of throws not evaluated at the cell "
+                      L"(--cell-list) take the verdict of the throws evaluated there.") % __func__ % (long long)n_filled;
+    if (n_mixed_cells > 0)
+        log<LOG_WARNING>(L"%1% || freq-cls band: at %2% (cell, CL) the throws evaluated there disagree (largest minority "
+                         L"%3%), yet other throws skipped the cell: those took the majority verdict. Add those cells to "
+                         L"the --cell-list (or use --cell-list auto).") % __func__ % n_mixed_cells % max_minority;
     if (n_undecided_verdicts > 0)
         log<LOG_INFO>(L"%1% || freq-cls band: %2% (throw, cell, CL) verdicts undecidable (beyond every 4nu toy with "
                       L"too few toys to exclude) and left out of their cell's fraction.")
@@ -866,6 +900,15 @@ AdaptiveFCResult run_adaptive_fc(
                                  L"input banks share RNG seeds. Generate grid banks with distinct --seed values.")
                     % __func__ % (long long)dups % path.c_str();
             }
+            const long long n_in = (long long)(carried + dups + dropped_pes);
+            if (n_in > 0 && (double)dropped_pes > 0.1 * (double)n_in) {
+                log<LOG_WARNING>(L"%1% || merge-bank: %2% of %3% PEs in %4% (%5%%%) sit in cells this -o's mesh does not "
+                                 L"have, and were dropped. Was the input built on another mesh? To keep toys from a "
+                                 L"cleanup mesh, merge that mesh in first (merge-mesh --merge-input <old>_mesh.bin "
+                                 L"<cleanup>_mesh.bin), then merge-bank.")
+                    % __func__ % (long long)dropped_pes % n_in % path.c_str()
+                    % (int)std::lround(100.0 * (double)dropped_pes / (double)n_in);
+            }
             total_carried += carried; total_dups += dups; total_dropped += dropped_pes;
         }
 
@@ -1336,6 +1379,21 @@ AdaptiveFCResult run_adaptive_fc(
                           L"lie within 2 sigma (toy statistics) of CLs = %7% -- top up the bank there if they matter.")
                 % __func__ % (acfg.cl_targets[k] * 100.0f) % n_ex % n_ok % n_und % n_marginal % alpha;
         }
+        if (acfg.write_topup_list > 0.0f) {
+            // Cells where more toys can move the observed line or a band line: feed the file to
+            // init-bank (and null-throws) --cell-list.
+            const std::vector<uint8_t> topup = cls_topup_cells(tables, obs.dchi2_obs, acfg.cl_targets, min_alt, min_null,
+                                                               acfg.write_topup_list);
+            const std::string list_out = acfg.output_tag + "_cls_topup.txt";
+            char head[200];
+            std::snprintf(head, sizeof(head), "freq-cls observed --write-topup-list %g: CLs within %g sigma of 1 - CL "
+                          "(observed or a band quantile), or undecidable", acfg.write_topup_list, acfg.write_topup_list);
+            if (write_cell_list(list_out, bank, topup, head))
+                log<LOG_INFO>(L"%1% || observed: %2% of %3% cells need more toys (within %4% sigma); written to %5%. Next: "
+                              L"init-bank --cell-list %5% (more 4nu toys) and/or null-throws --cell-list %5% (more p0 there).")
+                    % __func__ % (int)std::count(topup.begin(), topup.end(), (uint8_t)1) % bank.n_cells
+                    % acfg.write_topup_list % list_out.c_str();
+        }
         if (n_beyond > 0)
             log<LOG_WARNING>(L"%1% || observed: at %2% cells the data lie beyond every null throw (p0 = 0), so CLs is "
                              L"unknown there: such a cell is allowed if p1 alone exceeds 1 - CL (CLs >= p1), otherwise "
@@ -1506,9 +1564,13 @@ AdaptiveFCResult run_adaptive_fc(
         }
         const bool profiled = bank.manifest.profiled();
         if (profiled && cls) {
-            log<LOG_WARNING>(L"%1% || null-throws: profiled bank. Each cell's 4nu hypothesis has the profiled parameters "
-                             L"at the bank dataset's best fit, for every throw (not refitted per throw), so the expected "
-                             L"band belongs to that dataset.") % __func__;
+            if (acfg.cls_profile_pinned)
+                log<LOG_WARNING>(L"%1% || null-throws: profiled bank, --profile-mode pinned. Each cell's 4nu hypothesis has "
+                                 L"the profiled parameters at the bank dataset's best fit, for every throw (not refitted per "
+                                 L"throw), so the expected band belongs to that dataset.") % __func__;
+            else
+                log<LOG_INFO>(L"%1% || null-throws: profiled bank; the profiled parameters are refitted in every throw's "
+                              L"fit at each cell.") % __func__;
         } else if (profiled) {
             log<LOG_WARNING>(L"%1% || brazil: profile bank. Every throw is classified against toys thrown at the bank "
                              L"dataset's conditional best fit, not at its own: the NOvA-style approximate band.") % __func__;
@@ -1566,8 +1628,69 @@ AdaptiveFCResult run_adaptive_fc(
         arc.per_throw_dchi2.resize((size_t)n_total);
         if (profiled) arc.per_throw_phys_hat.resize((size_t)n_total);
         for (int t = n_existing; t < n_total; ++t) {
-            arc.per_throw_dchi2[(size_t)t].assign((size_t)n_cells, 0.0f);
+            arc.per_throw_dchi2[(size_t)t].assign((size_t)n_cells, std::numeric_limits<float>::quiet_NaN());
         }
+
+        // --cell-list: each throw is fitted at the listed cells only; the others stay NaN and,
+        // in the band, take the verdict the throws evaluated there agree on. "auto" first
+        // evaluates --null-full-throws throws everywhere, then lists the cells where they
+        // disagree (plus --cell-list-halo neighbours).
+        std::vector<uint8_t> cell_mask;  // empty: every cell
+        const bool auto_list = acfg.cell_list == "auto";
+        int full_quota = 0;              // auto: new throws still evaluated everywhere
+        bool list_derived = false;
+        if (!acfg.cell_list.empty()) {
+            if (!cls) {
+                log<LOG_ERROR>(L"%1% || --cell-list applies to freq-cls only.") % __func__;
+                res.ok = false;
+                return res;
+            }
+            int n_full = 0;
+            (void)uncertain_band_cells(bank, arc, {}, min_pes, min_null, n_full);
+            if (auto_list) {
+                full_quota = std::max(0, acfg.null_full_throws - n_full);
+                log<LOG_INFO>(L"%1% || --cell-list auto: %2% throws in the archive were evaluated at every cell; %3% more "
+                              L"will be, then the rest only where those disagree.") % __func__ % n_full % full_quota;
+            } else {
+                int n_unknown = 0;
+                if (!read_cell_list(acfg.cell_list, bank, cell_mask, n_unknown)) {
+                    res.ok = false;
+                    return res;
+                }
+                if (n_unknown > 0)
+                    log<LOG_WARNING>(L"%1% || %2% cells of %3% are not in this mesh; skipped.")
+                        % __func__ % n_unknown % acfg.cell_list.c_str();
+                if (n_full == 0) {
+                    log<LOG_ERROR>(L"%1% || --cell-list: no throw in %2% was evaluated at every cell, so the cells left out "
+                                   L"would have no null throws at all. Run null-throws without --cell-list first (a few "
+                                   L"hundred), or use --cell-list auto.") % __func__ % brazil_bin.c_str();
+                    res.ok = false;
+                    return res;
+                }
+                if (n_full < acfg.null_full_throws)
+                    log<LOG_WARNING>(L"%1% || --cell-list: only %2% throws were evaluated at every cell; the cells left out "
+                                     L"take their verdicts and p0 from them alone (--null-full-throws %3%).")
+                        % __func__ % n_full % acfg.null_full_throws;
+                list_derived = true;
+            }
+        }
+        auto derive_auto_list = [&](int n_thrown) {
+            BrazilArchive done = arc;
+            done.per_throw_dchi2.resize((size_t)n_thrown);
+            int n_full = 0;
+            cell_mask = uncertain_band_cells(bank, done, acfg.cl_targets, min_pes, min_null, n_full);
+            const int n_uncertain = (int)std::count(cell_mask.begin(), cell_mask.end(), (uint8_t)1);
+            dilate_cell_list(bank, cell_mask, acfg.cell_list_halo);
+            const int n_listed = (int)std::count(cell_mask.begin(), cell_mask.end(), (uint8_t)1);
+            const std::string list_out = acfg.output_tag + "_cls_null_cells.txt";
+            write_cell_list(list_out, bank, cell_mask, "freq-cls --cell-list auto: cells where the " + std::to_string(n_full)
+                            + " null throws evaluated everywhere disagree, + " + std::to_string(acfg.cell_list_halo) + " halo");
+            log<LOG_INFO>(L"%1% || --cell-list auto: %2% of %3% cells uncertain from %4% full throws, %5% with the halo "
+                          L"(written to %6%); the remaining throws fit those only (%7%%% of the cell fits).")
+                % __func__ % n_uncertain % n_cells % n_full % n_listed % list_out.c_str()
+                % (int)std::lround(100.0 * n_listed / std::max(1, n_cells));
+            list_derived = true;
+        };
 
         // (2) Run new throws. Outer bar wasn't displayed for brazil mode
         // (see PROfit.cxx), so finish_all(false) — no spurious refresh.
@@ -1586,8 +1709,39 @@ AdaptiveFCResult run_adaptive_fc(
         const Eigen::MatrixXf brazil_frac_root = CovarianceThrowRoot(config, systs);
         const SplinePriorSampler brazil_prior_sampler(config, systs);
 
+        // The listed cells' centres, keys and toy truths, in bank order.
+        std::vector<int> sub_cells;
+        std::vector<float> sub_x, sub_y;
+        std::vector<uint64_t> sub_keys;
+        std::vector<std::vector<float>> sub_truth;
+        auto build_subset = [&]() {
+            sub_cells.clear(); sub_x.clear(); sub_y.clear(); sub_keys.clear(); sub_truth.clear();
+            for (int c = 0; c < n_cells; ++c) {
+                if (!cell_mask.empty() && !cell_mask[(size_t)c]) continue;
+                sub_cells.push_back(c);
+                sub_x.push_back(bank.cell_center_x[(size_t)c]);
+                sub_y.push_back(bank.cell_center_y[(size_t)c]);
+                sub_keys.push_back(cell_keys[(size_t)c]);
+                if ((int)bank.cell_truth_phys.size() == n_cells) sub_truth.push_back(bank.cell_truth_phys[(size_t)c]);
+            }
+        };
+        build_subset();
+
+        int n_thrown = n_new;
         for (int t_new = 0; t_new < n_new; ++t_new) {
             const int t_abs = n_existing + t_new;
+            if (auto_list && !list_derived && t_new >= full_quota) {
+                derive_auto_list(t_abs);
+                build_subset();
+                if (sub_cells.empty()) {
+                    log<LOG_INFO>(L"%1% || --cell-list auto: every full throw agrees at every cell; the band needs no more "
+                                  L"throws, stopping after %2%.") % __func__ % t_abs;
+                    n_thrown = t_new;
+                    break;
+                }
+            }
+            if (!sub_cells.empty() && (int)sub_cells.size() < n_cells && t_new == 0 && !auto_list)
+                log<LOG_INFO>(L"%1% || --cell-list: %2% of %3% cells fitted per throw.") % __func__ % (int)sub_cells.size() % n_cells;
             PROdata throw_data = generate_pseudo_experiment_data(
                 config, prop, systs, *model, cls ? null_params : fakeDataParams, acfg.binned,
                 brazil_frac_root, brazil_prior_sampler, proseed);
@@ -1595,19 +1749,19 @@ AdaptiveFCResult run_adaptive_fc(
             AsimovObs obs = compute_asimov_obs(
                 config, prop, systs, *model, fitconfig, throw_data,
                 acfg.chi2, acfg.binned, acfg.shape_only, xaxis_idx, yaxis_idx,
-                bank.cell_center_x, bank.cell_center_y,
+                sub_x, sub_y,
                 proseed, nthreads, silent_progress, 0,
-                cls ? cls_fit_spec : spec, &cell_keys, &bank.cell_truth_phys, false, cls ? &null_phys : nullptr);
+                cls ? cls_fit_spec : spec, &sub_keys, &sub_truth, false, cls ? &null_phys : nullptr);
 
             arc.per_throw_global_chi2[(size_t)t_abs] = obs.chi2_osc_global;
-            for (int c = 0; c < n_cells; ++c) {
-                arc.per_throw_dchi2[(size_t)t_abs][(size_t)c] = obs.dchi2_obs[(size_t)c];
+            for (size_t k = 0; k < sub_cells.size(); ++k) {
+                arc.per_throw_dchi2[(size_t)t_abs][(size_t)sub_cells[k]] = obs.dchi2_obs[k];
             }
             if (profiled && !cls) {  // CLs archives do not store per-throw phys_hat
                 auto &phat = arc.per_throw_phys_hat[(size_t)t_abs];
-                for (int c = 0; c < n_cells; ++c)
+                for (size_t c = 0; c < sub_cells.size(); ++c)
                     for (int i : bank.manifest.profile_idx)
-                        phat.push_back(obs.cell_phys_hat[(size_t)c][(size_t)i]);
+                        phat.push_back(obs.cell_phys_hat[c][(size_t)i]);
             }
 
             log<LOG_INFO>(L"%1% || %2% throw %3%/%4% (abs=%5%): %6%=%7%.")
@@ -1616,6 +1770,11 @@ AdaptiveFCResult run_adaptive_fc(
             brazil_progress.increment_bar(0);
         }
         brazil_progress.finish_all(true);
+        if (n_thrown < n_new) {
+            arc.per_throw_global_chi2.resize((size_t)(n_existing + n_thrown));
+            arc.per_throw_dchi2.resize((size_t)(n_existing + n_thrown));
+            if (profiled) arc.per_throw_phys_hat.resize((size_t)(n_existing + n_thrown));
+        }
 
         // (3) Persist the merged archive.
         save_brazil_archive(arc, brazil_bin);
@@ -1643,7 +1802,7 @@ AdaptiveFCResult run_adaptive_fc(
         res.mean_pes_per_cell   = n_cells > 0 ? (float)total_pes / (float)n_cells : 0.0f;
 
         log<LOG_INFO>(L"%1% || brazil done: %2% new + %3% existing = %4% total throws across %5% cells; outputs %6%, %7%, %8%.")
-            % __func__ % n_new % n_existing % n_total % n_cells
+            % __func__ % n_thrown % n_existing % (n_existing + n_thrown) % n_cells
             % brazil_bin.c_str() % brazil_pdf.c_str() % brazil_root.c_str();
         return res;
     }
@@ -1692,6 +1851,28 @@ AdaptiveFCResult run_adaptive_fc(
         std::vector<uint8_t> flags = flag_bins_from_saved_brazil_contours(
             bank, brazil_root, acfg.cl_targets, acfg.cleanup_quantiles,
             xlog_axis, ylog_axis, acfg.cleanup_halo, n_curves_used);
+        if (acfg.cleanup_observed) {
+            if (!cls) {
+                log<LOG_ERROR>(L"%1% || --cleanup-observed applies to freq-cls only.") % __func__;
+                res.ok = false;
+                return res;
+            }
+            int n_obs = 0;
+            const std::string obs_root = acfg.output_tag + "_cls_observed.root";
+            const std::vector<uint8_t> obs_flags = flag_bins_from_observed_verdicts(bank, obs_root, acfg.cl_targets,
+                                                                                    acfg.cleanup_halo, n_obs);
+            if (n_obs == 0) {
+                log<LOG_ERROR>(L"%1% || band-cleanup: --cleanup-observed found no observed verdicts for the requested --cl "
+                               L"in %2%.") % __func__ % obs_root.c_str();
+                res.ok = false;
+                return res;
+            }
+            const int n_obs_flagged = (int)std::count(obs_flags.begin(), obs_flags.end(), (uint8_t)1);
+            for (size_t b = 0; b < flags.size() && b < obs_flags.size(); ++b) flags[b] |= obs_flags[b];
+            log<LOG_INFO>(L"%1% || band-cleanup: %2% finest bins flagged along the observed line(s) of %3%.")
+                % __func__ % n_obs_flagged % obs_root.c_str();
+            n_curves_used += n_obs;
+        }
         if (n_curves_used == 0) {
             log<LOG_ERROR>(L"%1% || brazil-cleanup: no matching contour TGraphs in %2% "
                            L"(need brazil_cl_<CL>_<q>_seg* for the requested --cl / --cleanup-quantiles). "
@@ -1709,7 +1890,7 @@ AdaptiveFCResult run_adaptive_fc(
                 % __func__;
             return res;
         }
-        log<LOG_INFO>(L"%1% || brazil-cleanup: %2% / %3% finest bins flagged around the quantile contours.")
+        log<LOG_INFO>(L"%1% || brazil-cleanup: %2% / %3% finest bins flagged around the contours.")
             % __func__ % n_flagged % (W * H);
 
         MetaMesh cleanup = build_mesh_from_flags(
@@ -1741,19 +1922,30 @@ AdaptiveFCResult run_adaptive_fc(
     // prepass at the null: the mesh should resolve where 3nu experiments
     // exclude, wherever -i puts the data.
     if (acfg.mode == AdaptiveFCMode::BuildMesh) {
-        std::vector<PROmesh::AMRResult> per_throw_meshes =
-            generate_throws(config, prop, systs, *model, fitconfig, proseed,
-                            cls ? null_params : fakeDataParams, acfg, nthreads, xaxis_idx, yaxis_idx, progress);
+        // freq-cls --prepass-target gauss-cls[-observed]: the Gaussian-CLs prediction of the
+        // lines replaces the Wilks throws; a cell is refined where either prediction refines it.
+        const bool gauss = cls && acfg.prepass_target != "wilks";
+        AdaptiveFCConfig mesh_cfg = acfg;
+        std::vector<PROmesh::AMRResult> per_throw_meshes;
+        if (gauss) {
+            per_throw_meshes = gauss_cls_prepass(config, prop, systs, *model, fitconfig, null_params,
+                                                 acfg.prepass_target == "gauss-cls-observed" ? &data : nullptr,
+                                                 acfg, nthreads, xaxis_idx, yaxis_idx);
+            mesh_cfg.p_thresh = 0.5f;
+        } else {
+            per_throw_meshes = generate_throws(config, prop, systs, *model, fitconfig, proseed,
+                                               cls ? null_params : fakeDataParams, acfg, nthreads, xaxis_idx, yaxis_idx, progress);
+        }
         res.n_throws_done = (int)per_throw_meshes.size();
         res.leaves_per_throw.reserve(per_throw_meshes.size());
         for (const auto &amr : per_throw_meshes) res.leaves_per_throw.push_back((int)amr.leaves.size());
 
-        MetaMesh mm = build_meta_mesh(per_throw_meshes, acfg.p_thresh, acfg.baseline_level);
+        MetaMesh mm = build_meta_mesh(per_throw_meshes, mesh_cfg.p_thresh, acfg.baseline_level);
         res.n_meta_cells     = (int)mm.cells.size();
         res.n_baseline_cells = mm.n_baseline_cells;
         res.n_refined_cells  = mm.n_refined_cells;
 
-        write_slice1_diagnostics(per_throw_meshes, mm, *model, systs, acfg,
+        write_slice1_diagnostics(per_throw_meshes, mm, *model, systs, mesh_cfg,
                                  xaxis_idx, yaxis_idx, res);
         save_mesh(mm, mesh_path);
 
@@ -1905,9 +2097,33 @@ AdaptiveFCResult run_adaptive_fc(
         // PE-counted bar: bar size = total PEs to be added across all cells.
         // Updating per-PE (rather than per-cell) makes the bar smooth on
         // large meshes where each cell takes minutes.
+        // --cell-list: only the listed cells get PEs this run.
+        std::vector<uint8_t> cell_mask;
+        if (!acfg.cell_list.empty()) {
+            int n_unknown = 0;
+            if (acfg.cell_list == "auto") {
+                log<LOG_ERROR>(L"%1% || init-bank: --cell-list auto applies to null-throws; give init-bank a file (e.g. "
+                               L"observed's --write-topup-list output).") % __func__;
+                progress.finish_all(false);
+                res.ok = false;
+                return res;
+            }
+            if (!read_cell_list(acfg.cell_list, bank, cell_mask, n_unknown)) {
+                progress.finish_all(false);
+                res.ok = false;
+                return res;
+            }
+            if (n_unknown > 0)
+                log<LOG_WARNING>(L"%1% || init-bank: %2% cells of %3% are not in this mesh; skipped.")
+                    % __func__ % n_unknown % acfg.cell_list.c_str();
+            log<LOG_INFO>(L"%1% || init-bank: --cell-list %2%: %3% of %4% cells get PEs.")
+                % __func__ % acfg.cell_list.c_str() % (int)std::count(cell_mask.begin(), cell_mask.end(), (uint8_t)1) % bank.n_cells;
+        }
+
         progress.finish_all(false);
         int total_pes_to_add = 0;
         for (int c = 0; c < bank.n_cells; ++c) {
+            if (!cell_mask.empty() && !cell_mask[(size_t)c]) continue;
             const int level = bank.cell_level[(size_t)c];
             // Mirror compute_to_add's level eligibility: only_layer >= 0 wins.
             if (acfg.only_layer >= 0) {
@@ -1930,7 +2146,8 @@ AdaptiveFCResult run_adaptive_fc(
             total_pes_to_add += std::min(to_add_raw, acfg.n_pe_max - n_existing);
         }
         log<LOG_INFO>(L"%1% || init-bank: will add %2% PEs total across %3% cells.")
-            % __func__ % total_pes_to_add % bank.n_cells;
+            % __func__ % total_pes_to_add
+            % (cell_mask.empty() ? bank.n_cells : (int)std::count(cell_mask.begin(), cell_mask.end(), (uint8_t)1));
         std::vector<std::pair<int, std::string>> cells_bar_cfg;
         cells_bar_cfg.push_back({std::max(1, total_pes_to_add), "AFC PEs added"});
         MultiPROgressBar cells_progress(cells_bar_cfg);
@@ -1938,7 +2155,8 @@ AdaptiveFCResult run_adaptive_fc(
         cells_progress.start_display_thread();
 
         schedule_pes(acfg, config, prop, systs, *model, fitconfig, proseed, frac_root,
-                     spec, cell_truth, bank, nthreads, cells_progress, 0, res, cls ? &null_phys : nullptr);
+                     spec, cell_truth, bank, nthreads, cells_progress, 0, res, cls ? &null_phys : nullptr,
+                     cell_mask.empty() ? nullptr : &cell_mask);
 
         cells_progress.finish_all(true);
 

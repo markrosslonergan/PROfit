@@ -409,6 +409,35 @@ PROpt::PROpt(int argc, char **argv) {
             "dataset's per-cell fit in every toy and observed fit (the original freq-cls statistic). Must be the same in every "
             "stage; banks and null throws of the other mode are refused.")
             ->check(CLI::IsMember({"per-fit", "pinned"}))->default_str("per-fit");
+        cls_command->add_option("--cell-list", cls_cell_list,
+            "init-bank / null-throws: work only on the cells in this file, one per line as \"i_bl j_bl step\" (the "
+            "cell's footprint on the finest grid; '#' comments). init-bank adds PEs to those cells only (e.g. observed's "
+            "--write-topup-list output). null-throws fits each new throw at those cells only; the others are stored as "
+            "not evaluated (NaN), get p0 from the throws evaluated there, and in the band take the verdict those throws "
+            "agree on (cells where they disagree are logged). 'auto' (null-throws): throws are evaluated everywhere "
+            "until --null-full-throws of them exist, then only at the cells where those disagree, plus "
+            "--cell-list-halo neighbours; the list is written to <tag>_cls_null_cells.txt. Default: every cell.");
+        cls_command->add_option("--null-full-throws", cls_null_full_throws,
+            "--cell-list: null throws evaluated at every cell (auto throws them first; a file list warns below it). "
+            "The cells left out take their verdicts and p0 from these.")->default_val(300)->check(CLI::PositiveNumber);
+        cls_command->add_option("--cell-list-halo", cls_cell_list_halo,
+            "--cell-list auto: rings of neighbouring cells added around the cells where the full throws "
+            "disagree.")->default_val(1)->check(CLI::NonNegativeNumber);
+        cls_command->add_option("--write-topup-list", cls_write_topup_list,
+            "observed: write <tag>_cls_topup.txt, the cells whose CLs at the observed statistic or at any band quantile "
+            "(2.5/16/50/84/97.5% of the cell's null throws) lies within this many binomial sigma of 1 - CL, or is "
+            "undecidable: where more toys move a line. Feed it to init-bank --cell-list (and null-throws). 0 = off "
+            "(default).")->default_val(0)->check(CLI::NonNegativeNumber);
+        cls_command->add_flag("--cleanup-observed", cls_cleanup_observed,
+            "band-cleanup: also refine along the observed CLs = 1 - CL line (from <tag>_cls_observed.root; run observed "
+            "first), not only the band quantile contours.");
+        cls_command->add_option("--prepass-target", cls_prepass_target,
+            "build-mesh: where the mesh is refined. wilks (default): around the Wilks contours "
+            "(--prepass-contour-levels) of --throws null-thrown datasets. gauss-cls: around the five expected band lines "
+            "predicted by Gaussian CLs on the null Asimov (one adaptive scan, no throws; a symmetric statistic with "
+            "delta chi^2_1 = -delta chi^2_0). gauss-cls-observed: also around the predicted observed line, which reads "
+            "the data (not blind).")
+            ->check(CLI::IsMember({"wilks", "gauss-cls", "gauss-cls-observed"}))->default_str("wilks");
         cls_command->add_option("--null", cls_null_point,
             "Null (3-flavour) hypothesis as name value pairs, physics in physical units. Unlisted parameters sit at "
             "the model default (no oscillation for the SBL models). Must be the same in every stage.")->expected(-1);

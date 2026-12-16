@@ -1409,6 +1409,81 @@ std::vector<uint8_t> flag_bins_from_saved_brazil_contours(
     return flags;
 }
 
+std::vector<uint8_t> flag_bins_from_observed_verdicts(
+    const PEBank &bank,
+    const std::string &observed_root_path,
+    const std::vector<float> &cl_targets,
+    int halo,
+    int &n_cls_used)
+{
+    const int W = bank.finest_nx, H = bank.finest_ny;
+    std::vector<uint8_t> flags((size_t)W * (size_t)H, 0);
+    n_cls_used = 0;
+    TFile fin(observed_root_path.c_str(), "READ");
+    if (fin.IsZombie()) {
+        log<LOG_ERROR>(L"%1% || could not open %2%; run --mode observed (same -o) first.") % __func__ % observed_root_path.c_str();
+        return flags;
+    }
+    TTree *t = (TTree*)fin.Get("cells");
+    if (!t) {
+        log<LOG_ERROR>(L"%1% || %2% has no cells tree.") % __func__ % observed_root_path.c_str();
+        return flags;
+    }
+    int i_bl = 0, j_bl = 0, step = 0;
+    t->SetBranchAddress("i_bl", &i_bl);
+    t->SetBranchAddress("j_bl", &j_bl);
+    t->SetBranchAddress("step", &step);
+    for (float cl : cl_targets) {
+        const std::string br = Form("excluded_cl_%.4f", cl);
+        if (!t->GetBranch(br.c_str())) {
+            log<LOG_WARNING>(L"%1% || %2% has no %3% branch (observed run with other --cl); skipped.")
+                % __func__ % observed_root_path.c_str() % br.c_str();
+            continue;
+        }
+        int verdict = -1;
+        t->SetBranchAddress(br.c_str(), &verdict);
+        // The verdict painted on the finest grid: -1 undecidable or no cell.
+        std::vector<int8_t> grid((size_t)W * (size_t)H, -1);
+        for (Long64_t e = 0; e < t->GetEntries(); ++e) {
+            t->GetEntry(e);
+            for (int i = std::max(0, i_bl); i < std::min(W, i_bl + step); ++i)
+                for (int j = std::max(0, j_bl); j < std::min(H, j_bl + step); ++j)
+                    grid[(size_t)i * (size_t)H + (size_t)j] = (int8_t)verdict;
+        }
+        t->ResetBranchAddress(t->GetBranch(br.c_str()));
+        for (int i = 0; i < W; ++i)
+            for (int j = 0; j < H; ++j) {
+                const int8_t a = grid[(size_t)i * (size_t)H + (size_t)j];
+                if (a < 0) continue;
+                const int nb[2][2] = {{i + 1, j}, {i, j + 1}};
+                for (const auto &n : nb) {
+                    if (n[0] >= W || n[1] >= H) continue;
+                    const int8_t b = grid[(size_t)n[0] * (size_t)H + (size_t)n[1]];
+                    if (b < 0 || b == a) continue;
+                    flags[(size_t)i * (size_t)H + (size_t)j] = 1;
+                    flags[(size_t)n[0] * (size_t)H + (size_t)n[1]] = 1;
+                }
+            }
+        ++n_cls_used;
+    }
+    fin.Close();
+    if (halo > 0) {
+        std::vector<uint8_t> dilated = flags;
+        for (int i = 0; i < W; ++i)
+            for (int j = 0; j < H; ++j) {
+                if (!flags[(size_t)i * (size_t)H + (size_t)j]) continue;
+                for (int di = -halo; di <= halo; ++di)
+                    for (int dj = -halo; dj <= halo; ++dj) {
+                        const int ni = i + di, nj = j + dj;
+                        if (ni < 0 || nj < 0 || ni >= W || nj >= H) continue;
+                        dilated[(size_t)ni * (size_t)H + (size_t)nj] = 1;
+                    }
+            }
+        flags.swap(dilated);
+    }
+    return flags;
+}
+
 // Multi-page PDF, one page per requested CL. Each page draws the median
 // (P=0.5), ±1σ (P=0.16, 0.84), and ±2σ (P=0.025, 0.975) contours of the
 // per-cell inclusion-fraction field — the classic Brazil-band visualisation.

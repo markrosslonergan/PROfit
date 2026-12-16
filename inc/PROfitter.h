@@ -81,7 +81,9 @@ namespace PROfit {
 
         /***PROfit fitter parameters**/
 
-        int n_latin_points = 1500;         ///< Number of Latin hypercube points sampled across all parameters.
+        int n_latin_points = 1500;         ///< Number of Latin hypercube points sampled across all parameters. 0: descend only from the passed-in seeds and fixed seeds (no Latin hypercube, no swarm).
+        int profile_ladder_scan = 40;      ///< ProfileLadderSeeds: evaluations across each profiled parameter's range (0 = no ladder).
+        int profile_ladder_keep = 3;       ///< ProfileLadderSeeds: lowest local minima of the ladder kept as seeds.
         float latin_diversity_factor = 0.5; ///< Distance-weighting factor for LHS: 0 = no weighting, 1 = maximally diverse.
 
         int n_swarm_particles = 1;                   ///< Number of PSO particles initialised from the best LHS points.
@@ -369,8 +371,22 @@ namespace PROfit {
                 // PROfitter specific parameters
                 } else if(param_name == "n_latin_points") {
                     n_latin_points = value;
-                    if(n_latin_points < 1) {
-                        log<LOG_ERROR>(L"%1% || Expected to run at least 1 multistart point. Provided value is %2%.")
+                    if(n_latin_points < 0) {
+                        log<LOG_ERROR>(L"%1% || n_latin_points must be >= 0 (0 = descend only from the seeds). Provided value is %2%.")
+                            % __func__ % value;
+                        exit(EXIT_FAILURE);
+                    }
+                } else if(param_name == "profile_ladder_scan") {
+                    profile_ladder_scan = (int)value;
+                    if(profile_ladder_scan < 0 || (float)profile_ladder_scan != value) {
+                        log<LOG_ERROR>(L"%1% || profile_ladder_scan must be a whole number >= 0 (0 = no ladder). Provided value is %2%.")
+                            % __func__ % value;
+                        exit(EXIT_FAILURE);
+                    }
+                } else if(param_name == "profile_ladder_keep") {
+                    profile_ladder_keep = (int)value;
+                    if(profile_ladder_keep < 1 || (float)profile_ladder_keep != value) {
+                        log<LOG_ERROR>(L"%1% || profile_ladder_keep must be a whole number >= 1. Provided value is %2%.")
                             % __func__ % value;
                         exit(EXIT_FAILURE);
                     }
@@ -531,6 +547,8 @@ namespace PROfit {
             log<LOG_INFO>(L"%1% || ordering_octant_seeds: %2%  ") % __func__ % ordering_octant_seeds;
             log<LOG_INFO>(L"%1% || ordering_octant_polish: %2%  ") % __func__ % ordering_octant_polish;
             log<LOG_INFO>(L"%1% || profile_nuisances: %2%  ") % __func__ % profile_nuisances;
+            log<LOG_INFO>(L"%1% || profile_ladder_scan: %2%  ") % __func__ % profile_ladder_scan;
+            log<LOG_INFO>(L"%1% || profile_ladder_keep: %2%  ") % __func__ % profile_ladder_keep;
             
             log<LOG_INFO>(L"%1% || ------------ Particle Swarm Optimization -------------- ") % __func__ ;
             log<LOG_INFO>(L"%1% || n_swarm_particles: %2%  ") % __func__ % n_swarm_particles;
@@ -591,7 +609,7 @@ namespace PROfit {
             
             log<LOG_INFO>(L"");
             log<LOG_INFO>(L"------ PROfitter Specific Parameters ------");
-            log<LOG_INFO>(L"  n_latin_points                       : Number of Latin hypercube points to sample across all parameters");
+            log<LOG_INFO>(L"  n_latin_points                       : Number of Latin hypercube points to sample across all parameters. 0 = no Latin hypercube or swarm: descend only from the fit's seeds and fixed seeds (falls back to one point when a fit has none)");
             log<LOG_INFO>(L"  latin_diversity_factor               : Diversity of latin points, 0: no distance weighting, 1: select most diverse far away points");
             log<LOG_INFO>(L"  latin_phys_only                      : 1 = sample the latin hypercube in physics-parameter space only (nuisances at nominal); 0 = all parameters. A model with no physics parameters always samples all parameters");
             log<LOG_INFO>(L"  localfit_warm_nuisance               : 1 = start each latin multistart descent's nuisance parameters at the best fit so far; 0 = at the latin point");
@@ -602,6 +620,8 @@ namespace PROfit {
             log<LOG_INFO>(L"  ordering_octant_seeds                : 1 = also refine every seed / start point from its mass-ordering x theta23-octant mirrors (LBL models only); 0 (default) off");
             log<LOG_INFO>(L"  ordering_octant_polish               : 1 = after the usual descents, refine from the mass-ordering x theta23-octant mirrors of the best point (LBL models only); 0 (default) off");
             log<LOG_INFO>(L"  profile_nuisances                    : 1 = L-BFGS-B over physics only, nuisances solved by damped Gauss-Newton at every physics point (-c poisson only so far); 0 (default) off");
+            log<LOG_INFO>(L"  profile_ladder_scan                  : Profiled physics parameters (--profile-params): evaluations across each one's range whose lowest local minima seed the fit (default 40; 0 = no ladder, only the truth and default seeds)");
+            log<LOG_INFO>(L"  profile_ladder_keep                  : Profiled physics parameters: ladder minima kept as seeds (default 3)");
             
             log<LOG_INFO>(L"");
             log<LOG_INFO>(L"------ Particle Swarm Optimization (PSO) Parameters ------");
@@ -903,7 +923,8 @@ namespace PROfit {
      * 3+1 parameter has near-degenerate branches (|U_e4|^2 below or above 1/2 give the
      * same disappearance amplitude), often against a constraint wall that depends on
      * the other parameters, and a descent from one start only finds the nearer one.
-     * Costs n_scan evaluations per profiled parameter, no fits.
+     * Costs n_scan evaluations per profiled parameter, no fits. n_scan <= 0 returns no
+     * seeds. Callers pass the fit options profile_ladder_scan / profile_ladder_keep.
      */
     std::vector<Eigen::VectorXf> ProfileLadderSeeds(PROmetric &metric, const Eigen::VectorXf &base,
                                                     const Eigen::VectorXf &lb, const Eigen::VectorXf &ub,

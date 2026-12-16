@@ -123,7 +123,8 @@ void fc_worker(fc_args args, MultiPROgressBar &progress) {
         if(profiled) {
             if(u > 0) cseeds.push_back(cached_seed_syst);
             cseeds.push_back(truth_seed);
-            for(auto &x : ProfileLadderSeeds(*metric, truth_seed, lb, ub, args.free_mask)) cseeds.push_back(std::move(x));
+            for(auto &x : ProfileLadderSeeds(*metric, truth_seed, lb, ub, args.free_mask,
+                                                     args.fitconfig.profile_ladder_scan, args.fitconfig.profile_ladder_keep)) cseeds.push_back(std::move(x));
         }
         float chi2_syst = profiled
             ? fitter.Fit(*metric, cseeds, profile_fixed_seeds)
