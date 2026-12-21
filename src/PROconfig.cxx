@@ -3404,6 +3404,20 @@ uint32_t PROconfig::CalcHash() const{
     // smooth="0" == no attribute, so only nonzero widths are hashed (old hashes stay valid).
     for (const auto& [sysname, w] : m_mcgen_variation_smooth)
         if (w > 0.0f) unique_string << sysname << "~s" << w;
+    // restrict= and the knob values are stored in the cached SystStruct (has_restrict/restrict_lo/
+    // restrict_hi, knob_index) and the loaded values are the ones used, so editing either must
+    // invalidate _syst.bin. Empty maps append nothing.
+    for (const auto& [sysname, r] : m_mcgen_variation_restrict)
+        unique_string << sysname << "[" << r.first << "," << r.second << "]";
+    for (const auto& [sysname, kv] : m_mcgen_variation_knobval_override){
+        unique_string << sysname << "{";
+        for (const auto& k : kv) unique_string << k << ",";
+        unique_string << "}";
+    }
+    // type= decides how a systematic is filled and stored (e.g. spline vs spline_to_covariance).
+    // Every <systematic> has one, so this changes the hash of every XML with systematics.
+    for (const auto& [sysname, type] : m_mcgen_variation_type_map)
+        unique_string << sysname << "=" << type;
 
     for(const auto& vec: m_branch_variables){
         for(const auto& br: vec){
