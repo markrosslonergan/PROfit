@@ -7,6 +7,7 @@
 #include "TBox.h"
 #include "TH1F.h"
 #include "TH2F.h"
+#include "THLimitsFinder.h"
 #include "TLatex.h"
 #include "TLine.h"
 #include "TLegend.h"
@@ -1148,10 +1149,8 @@ namespace PROfit{
                 double y = data_hist->GetBinContent(i);
                 double ex = 0;
                 double ey = data_hist->GetBinError(i);
-                // g->SetPoint(i - 1, x, y);
-                g->SetPoint(i, x, y);
-                // g->SetPointError(i - 1, ex, ey);
-                g->SetPointError(i, ex, ey);
+                g->SetPoint(i - 1, x, y);
+                g->SetPointError(i - 1, ex, ey);
                 g->SetLineColor(kBlack);
                 g->SetLineWidth(2);
                 g->SetLineStyle(kSolid);
@@ -1249,8 +1248,8 @@ namespace PROfit{
                     }
                     ratio_err->SetPointY(i, 1.0);
                     if(!isnan(rat) && !isinf(rat)) {
-                        ymin = std::min(ymin, rat);
-                        ymax = std::max(ymax, rat);
+                        ymin = std::min(ymin, rat - rat_err);
+                        ymax = std::max(ymax, rat + rat_err);
                     }
                 }
 
@@ -1299,7 +1298,14 @@ namespace PROfit{
             one->GetYaxis()->SetTitleOffset(0.21);
             one->GetXaxis()->SetTitleOffset(0.85);
             one->GetYaxis()->SetNdivisions(505); // tiny ratio ranges otherwise smear ~8 overlapping labels
-            hideLastYLabel(one->GetYaxis()); // top label clips at the ratio pad's zero top margin
+            // `one` is cloned from cv_hist, which already has its first label hidden.
+            one->GetYaxis()->ChangeLabel(0);
+            // The ratio pad has no top margin, so hide the last label only if it sits at the top edge.
+            double tick_lo, tick_hi, tick_width;
+            int nticks;
+            THLimitsFinder::Optimize(kmin, kmax, 5, tick_lo, tick_hi, nticks, tick_width);
+            if(tick_hi > kmax) tick_hi -= tick_width;
+            if(kmax - tick_hi < 0.09 * (kmax - kmin)) hideLastYLabel(one->GetYaxis());
             ratio->SetLineColor(kBlack);
             ratio->SetLineWidth(2);
             ratio->SetLineStyle(kSolid);
