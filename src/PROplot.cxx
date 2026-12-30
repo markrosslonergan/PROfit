@@ -1862,6 +1862,11 @@ namespace PROfit{
                         projected_x_chi_label = chi_label(make_projection(x_projection_groups));
 
                         const std::string plot_title_2d = config.m_detector_plotnames[det]+" "+config.m_channel_names[channel]+" CV";
+                        // Slices have no stack and are already scaled, so only the ratio panel
+                        // (and chi^2 tag) options apply to them.
+                        const PlotOptions slice_opt = static_cast<PlotOptions>(static_cast<int>(opt) &
+                            static_cast<int>(PlotOptions::DataMCRatio | PlotOptions::DataPostfitRatio | PlotOptions::ShapeOnly));
+
                         auto make_slice_title = [&](size_t slice_number, const std::string &slice_variable, float low_edge, float high_edge, const std::string &horizontal_axis) {
                             std::ostringstream title;
                             title << plot_title_2d << " - Slice " << slice_number << ": "
@@ -2030,7 +2035,7 @@ namespace PROfit{
                                 objs[mdc+"_preerrband_slice_ybin"+std::to_string(ybin)] = detached(channel_errband->Clone());
                             }
 
-                            plot_hist1ds(&c, &cv_hist_slice, channel_errband, {}, {}, bf_hist_slice, post_channel_errband, data_hist_slice, &dat_str, {}, ybin_str, ratio_titles, filename, bounds, slice_chi_label, postfit_color(posterrband));
+                            plot_hist1ds(&c, &cv_hist_slice, channel_errband, {}, {}, bf_hist_slice, post_channel_errband, data_hist_slice, &dat_str, slice_opt, ybin_str, ratio_titles, filename, bounds, slice_chi_label, postfit_color(posterrband));
                         }
 
                         // Plot the second variable in bins of the first variable
@@ -2089,7 +2094,7 @@ namespace PROfit{
                                 objs[mdc+"_data_slice_xbin"+std::to_string(xbin)] = detached(data_hist_slice->Clone());
                             }
 
-                            plot_hist1ds(&c, &cv_hist_slice, channel_errband, {}, {}, bf_hist_slice, post_channel_errband, data_hist_slice, &dat_str, {}, xbin_str, ratio_titles_y, filename, bounds, slice_chi_label, postfit_color(posterrband));
+                            plot_hist1ds(&c, &cv_hist_slice, channel_errband, {}, {}, bf_hist_slice, post_channel_errband, data_hist_slice, &dat_str, slice_opt, xbin_str, ratio_titles_y, filename, bounds, slice_chi_label, postfit_color(posterrband));
                         }
 
                         const std::string hist_title_y = config.m_mode_plotnames[mode]+" "+config.m_detector_plotnames[det]+" "+config.m_channel_names[channel]+";"+ytitle2d+";"+ytitle;
