@@ -999,12 +999,14 @@ namespace PROfit{
     void plot_hist1ds(TCanvas* c, TH1D* cv_hist, TGraphAsymmErrors* errband, THStack* cvstack, std::vector<std::pair<std::string, const char*>>* subplots, TH1D* bf_hist, TGraphAsymmErrors* posterrband, TH1D* data_hist, std::string* dat_str, PlotOptions opt, std::string hist_titles, std::string ratio_titles, const std::string &filename, const PlotBounds &bounds, const std::string &text, Color_t bfcol = TColor::GetColor(234, 67, 53)){
 
         log<LOG_DEBUG>(L"%1% || Plotting 1D Histogram %2%") % __func__ % hist_titles.c_str();
+        // Drop the previous page's pads, which would otherwise pile up and misplace the version stamp.
+        c->Clear();
         // Stack pages keep the original narrower box and auto-sized text so many
         // subchannel entries still fit; on the few-entry (error-band/best-fit) pages
         // auto-sizing lets column 1's "#pm 1#sigma" run under column 2's swatch, so
         // widen the box, fix the text size, and separate the columns.
         const bool stack_legend = bool(opt&PlotOptions::CVasStack);
-        std::unique_ptr<TLegend> leg = std::make_unique<TLegend>(stack_legend ? 0.38 : 0.32, 0.74, stack_legend ? 0.89 : 0.90, 0.91);
+        std::unique_ptr<TLegend> leg = std::make_unique<TLegend>(stack_legend ? 0.38 : 0.25, 0.74, stack_legend ? 0.89 : 0.88, 0.91);
         leg->SetNColumns(2);
         leg->SetFillStyle(0);
         leg->SetLineWidth(0);
@@ -1324,7 +1326,7 @@ namespace PROfit{
         leg->Draw("same");
         if(!text.empty() && *chiTagText(opt)) {
             // Under the chi^2 line: the legend's last entry (entries fill row-major).
-            const double lx1 = stack_legend ? 0.38 : 0.32, colw = ((stack_legend ? 0.89 : 0.90) - lx1) / leg->GetNColumns();
+            const double lx1 = stack_legend ? 0.38 : 0.25, colw = ((stack_legend ? 0.89 : 0.88) - lx1) / leg->GetNColumns();
             const int col = (leg->GetListOfPrimitives()->GetSize() - 1) % leg->GetNColumns();
             drawChiTag(lx1 + (col + leg->GetMargin()) * colw, 0.735, chiTagText(opt));
         }
@@ -1830,7 +1832,8 @@ namespace PROfit{
                     };
                     auto draw_chi_label = [&](const std::string &label) {
                         if(label.empty()) return;
-                        TPaveText text(0.62, 0.91, 0.89, 0.96, "NDC");
+                        // Top left: the version stamp takes the top right corner.
+                        TPaveText text(0.101, 0.903, 0.37, 0.939, "NDC");
                         text.AddText(label.c_str());
                         text.SetFillColor(0);
                         text.SetBorderSize(0);
@@ -1838,7 +1841,7 @@ namespace PROfit{
                         text.SetTextFont(42);
                         text.SetTextSize(0.03);
                         text.DrawClone();
-                        drawChiTag(0.63, 0.905, chiTagText(opt));
+                        drawChiTag(0.30, 0.933, chiTagText(opt));
                     };
                     std::string projected_x_chi_label; // We want to pass this to the 1d plotter outside the 2d plotting
                     if(config.m_channel_variable_dims[channel][other_index] == 2){
