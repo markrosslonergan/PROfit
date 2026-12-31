@@ -7,6 +7,7 @@
 #include "TBox.h"
 #include "TH1F.h"
 #include "TH2F.h"
+#include "THLimitsFinder.h"
 #include "TLatex.h"
 #include "TLine.h"
 #include "TLegend.h"
@@ -998,12 +999,14 @@ namespace PROfit{
     void plot_hist1ds(TCanvas* c, TH1D* cv_hist, TGraphAsymmErrors* errband, THStack* cvstack, std::vector<std::pair<std::string, const char*>>* subplots, TH1D* bf_hist, TGraphAsymmErrors* posterrband, TH1D* data_hist, std::string* dat_str, PlotOptions opt, std::string hist_titles, std::string ratio_titles, const std::string &filename, const PlotBounds &bounds, const std::string &text, Color_t bfcol = TColor::GetColor(234, 67, 53)){
 
         log<LOG_DEBUG>(L"%1% || Plotting 1D Histogram %2%") % __func__ % hist_titles.c_str();
+        // Drop the previous page's pads, which would otherwise pile up and misplace the version stamp.
+        c->Clear();
         // Stack pages keep the original narrower box and auto-sized text so many
         // subchannel entries still fit; on the few-entry (error-band/best-fit) pages
         // auto-sizing lets column 1's "#pm 1#sigma" run under column 2's swatch, so
         // widen the box, fix the text size, and separate the columns.
         const bool stack_legend = bool(opt&PlotOptions::CVasStack);
-        std::unique_ptr<TLegend> leg = std::make_unique<TLegend>(stack_legend ? 0.38 : 0.32, 0.74, stack_legend ? 0.89 : 0.90, 0.91);
+        std::unique_ptr<TLegend> leg = std::make_unique<TLegend>(stack_legend ? 0.38 : 0.25, 0.74, stack_legend ? 0.89 : 0.88, 0.91);
         leg->SetNColumns(2);
         leg->SetFillStyle(0);
         leg->SetLineWidth(0);
@@ -1148,10 +1151,8 @@ namespace PROfit{
                 double y = data_hist->GetBinContent(i);
                 double ex = 0;
                 double ey = data_hist->GetBinError(i);
-                // g->SetPoint(i - 1, x, y);
-                g->SetPoint(i, x, y);
-                // g->SetPointError(i - 1, ex, ey);
-                g->SetPointError(i, ex, ey);
+                g->SetPoint(i - 1, x, y);
+                g->SetPointError(i - 1, ex, ey);
                 g->SetLineColor(kBlack);
                 g->SetLineWidth(2);
                 g->SetLineStyle(kSolid);
@@ -1249,8 +1250,8 @@ namespace PROfit{
                     }
                     ratio_err->SetPointY(i, 1.0);
                     if(!isnan(rat) && !isinf(rat)) {
-                        ymin = std::min(ymin, rat);
-                        ymax = std::max(ymax, rat);
+                        ymin = std::min(ymin, rat - rat_err);
+                        ymax = std::max(ymax, rat + rat_err);
                     }
                 }
 
@@ -1299,7 +1300,14 @@ namespace PROfit{
             one->GetYaxis()->SetTitleOffset(0.21);
             one->GetXaxis()->SetTitleOffset(0.85);
             one->GetYaxis()->SetNdivisions(505); // tiny ratio ranges otherwise smear ~8 overlapping labels
-            hideLastYLabel(one->GetYaxis()); // top label clips at the ratio pad's zero top margin
+            // `one` is cloned from cv_hist, which already has its first label hidden.
+            one->GetYaxis()->ChangeLabel(0);
+            // The ratio pad has no top margin, so hide the last label only if it sits at the top edge.
+            double tick_lo, tick_hi, tick_width;
+            int nticks;
+            THLimitsFinder::Optimize(kmin, kmax, 5, tick_lo, tick_hi, nticks, tick_width);
+            if(tick_hi > kmax) tick_hi -= tick_width;
+            if(kmax - tick_hi < 0.09 * (kmax - kmin)) hideLastYLabel(one->GetYaxis());
             ratio->SetLineColor(kBlack);
             ratio->SetLineWidth(2);
             ratio->SetLineStyle(kSolid);
@@ -1318,7 +1326,7 @@ namespace PROfit{
         leg->Draw("same");
         if(!text.empty() && *chiTagText(opt)) {
             // Under the chi^2 line: the legend's last entry (entries fill row-major).
-            const double lx1 = stack_legend ? 0.38 : 0.32, colw = ((stack_legend ? 0.89 : 0.90) - lx1) / leg->GetNColumns();
+            const double lx1 = stack_legend ? 0.38 : 0.25, colw = ((stack_legend ? 0.89 : 0.88) - lx1) / leg->GetNColumns();
             const int col = (leg->GetListOfPrimitives()->GetSize() - 1) % leg->GetNColumns();
             drawChiTag(lx1 + (col + leg->GetMargin()) * colw, 0.735, chiTagText(opt));
         }
@@ -1824,7 +1832,8 @@ namespace PROfit{
                     };
                     auto draw_chi_label = [&](const std::string &label) {
                         if(label.empty()) return;
-                        TPaveText text(0.62, 0.91, 0.89, 0.96, "NDC");
+                        // Top left: the version stamp takes the top right corner.
+                        TPaveText text(0.101, 0.903, 0.37, 0.939, "NDC");
                         text.AddText(label.c_str());
                         text.SetFillColor(0);
                         text.SetBorderSize(0);
@@ -1832,7 +1841,7 @@ namespace PROfit{
                         text.SetTextFont(42);
                         text.SetTextSize(0.03);
                         text.DrawClone();
-                        drawChiTag(0.63, 0.905, chiTagText(opt));
+                        drawChiTag(0.30, 0.933, chiTagText(opt));
                     };
                     std::string projected_x_chi_label; // We want to pass this to the 1d plotter outside the 2d plotting
                     if(config.m_channel_variable_dims[channel][other_index] == 2){
@@ -1862,6 +1871,11 @@ namespace PROfit{
                         projected_x_chi_label = chi_label(make_projection(x_projection_groups));
 
                         const std::string plot_title_2d = config.m_detector_plotnames[det]+" "+config.m_channel_names[channel]+" CV";
+                        // Slices have no stack and are already scaled, so only the ratio panel
+                        // (and chi^2 tag) options apply to them.
+                        const PlotOptions slice_opt = static_cast<PlotOptions>(static_cast<int>(opt) &
+                            static_cast<int>(PlotOptions::DataMCRatio | PlotOptions::DataPostfitRatio | PlotOptions::ShapeOnly));
+
                         auto make_slice_title = [&](size_t slice_number, const std::string &slice_variable, float low_edge, float high_edge, const std::string &horizontal_axis) {
                             std::ostringstream title;
                             title << plot_title_2d << " - Slice " << slice_number << ": "
@@ -2030,7 +2044,7 @@ namespace PROfit{
                                 objs[mdc+"_preerrband_slice_ybin"+std::to_string(ybin)] = detached(channel_errband->Clone());
                             }
 
-                            plot_hist1ds(&c, &cv_hist_slice, channel_errband, {}, {}, bf_hist_slice, post_channel_errband, data_hist_slice, &dat_str, {}, ybin_str, ratio_titles, filename, bounds, slice_chi_label, postfit_color(posterrband));
+                            plot_hist1ds(&c, &cv_hist_slice, channel_errband, {}, {}, bf_hist_slice, post_channel_errband, data_hist_slice, &dat_str, slice_opt, ybin_str, ratio_titles, filename, bounds, slice_chi_label, postfit_color(posterrband));
                         }
 
                         // Plot the second variable in bins of the first variable
@@ -2089,7 +2103,7 @@ namespace PROfit{
                                 objs[mdc+"_data_slice_xbin"+std::to_string(xbin)] = detached(data_hist_slice->Clone());
                             }
 
-                            plot_hist1ds(&c, &cv_hist_slice, channel_errband, {}, {}, bf_hist_slice, post_channel_errband, data_hist_slice, &dat_str, {}, xbin_str, ratio_titles_y, filename, bounds, slice_chi_label, postfit_color(posterrband));
+                            plot_hist1ds(&c, &cv_hist_slice, channel_errband, {}, {}, bf_hist_slice, post_channel_errband, data_hist_slice, &dat_str, slice_opt, xbin_str, ratio_titles_y, filename, bounds, slice_chi_label, postfit_color(posterrband));
                         }
 
                         const std::string hist_title_y = config.m_mode_plotnames[mode]+" "+config.m_detector_plotnames[det]+" "+config.m_channel_names[channel]+";"+ytitle2d+";"+ytitle;
